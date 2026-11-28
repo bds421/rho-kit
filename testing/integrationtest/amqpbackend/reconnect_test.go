@@ -12,7 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 	tcrabbit "github.com/testcontainers/testcontainers-go/modules/rabbitmq"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/bds421/rho-kit/infra/messaging/amqpbackend/v2"
 )
@@ -24,7 +26,10 @@ func startDedicatedRabbitMQ(t *testing.T) (*tcrabbit.RabbitMQContainer, string) 
 	t.Helper()
 	ctx := context.Background()
 
-	container, err := tcrabbit.Run(ctx, "rabbitmq:4.2.3-management")
+	// The log line can come before Docker publishes the port mapping, so
+	// AmqpURL would find no port: wait for the port to listen too.
+	container, err := tcrabbit.Run(ctx, "rabbitmq:4.2.3-management",
+		testcontainers.WithAdditionalWaitStrategy(wait.ForListeningPort("5672/tcp")))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = container.Terminate(ctx) })
 
@@ -100,12 +105,7 @@ func TestConnection_MaxReconnectAttempts_FiresDead(t *testing.T) {
 	ctx := context.Background()
 
 	// Dedicated container — will be terminated mid-test to force reconnect failure.
-	container, err := tcrabbit.Run(ctx, "rabbitmq:4.2.3-management")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
-
-	url, err := container.AmqpURL(ctx)
-	require.NoError(t, err)
+	container, url := startDedicatedRabbitMQ(t)
 
 	conn, err := dialLocalRabbitMQ(t, url, slog.Default(), amqpbackend.WithMaxReconnectAttempts(2))
 	require.NoError(t, err)
