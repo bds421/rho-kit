@@ -1,5 +1,5 @@
-github.com/bds421/rho-kit/security/v2 v2.61.0 h1:pceF3RNWvvX1HCdCs3nMW4TEv/MimclBCmH6feX/Dps=
-github.com/bds421/rho-kit/security/v2 v2.61.0/go.mod h1:6+dWaFyVqNvN3K9j0zZQezoV/PTrYXpE0we0T19Rd6M=
+github.com/bds421/rho-kit/security/v2 v2.62.0 h1:e+n4AK11u2yXgtWUV6g6wa6+hch68gsn3kXpPSjzB6U=
+github.com/bds421/rho-kit/security/v2 v2.62.0/go.mod h1:1QrrIhB5woltXT5GOS7/d03nYL6AY4PYwFmKI7gIBsc=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
