@@ -1,5 +1,52 @@
 # Changelog
 
+## v2.62.0 — 2026-11-28
+
+Every workspace module is released at v2.62.0 (`release/v2.62.0`). No breaking changes.
+
+### auth/oauth2
+
+- **feat: `Connector`, the application as the OAuth client of a third
+  party** (an MCP server, a meeting tool), without OpenID Connect.
+  `Start(ctx, ConnectStart{Provider, Binding, Data})` stores state and PKCE
+  verifier in the `StateStore` with a caller key and returns the
+  authorization URL (S256 challenge, scopes, RFC 8707 `resource`).
+  `Finish(ctx, binding, AnswerFrom(query), resolver)` takes the state once,
+  refuses another binding (`ErrStateMismatch`), an expired state, an error
+  answer and an answer of another issuer (RFC 9207, `ErrIssuerMismatch`),
+  and exchanges the code with verifier and resource. `Fresh(ctx, provider,
+  current, store)` refreshes a token that is stale ahead of its expiry
+  (`WithConnectorRefreshAhead`) or that the store's `RenewalDue` names,
+  inside the caller's `TokenStore.UpdateToken` lock and only while it is
+  still due, keeps the old refresh token when the answer has none, and
+  falls back to tokens another process stored meanwhile; errors
+  `ErrGrantRefused` (sign in again) and `ErrTokenRefresh` (transient).
+- `oauth2test.Issuer` issues refresh tokens and redeems them once
+  (rotating; `OmitRefreshToken(true)` keeps them), and reports
+  `Refreshes()` and the `Resource()` of the last token request.
+
+### runtime/concurrency
+
+- **feat: `KeyedSlots.TryAcquire(key) (release, ok)`** takes a slot of the
+  key and one of all without waiting; `ok=false` holds nothing.
+
+### runtime/batchworker
+
+- **feat: `Worker.Wake()`** runs the next batch at once; calls coalesce, the
+  interval stays the fallback.
+- **feat: `DrainLeased(ctx, Lease{Duration, Batch}, claim, attempt,
+  finish)`** works through due items one at a time, each claimed alone with
+  a lease; the attempt's context ends with the lease, and a finish that
+  returns `ErrLeaseLost` (another worker took the item) is no error.
+
+### resilience/retry
+
+- **feat: `Policy.AfterHTTP(attempt, status, err) (delay, retry)`** for
+  retries scheduled by a stored next-attempt time: 2xx done, 408/429/5xx
+  back off (Retry-After through `DelayOverride`, capped at `MaxDelay`),
+  other answers final, no answer per `RetryIf`, past `MaxRetries` stop.
+  `RetryableStatus(status)` is the status rule; `httpx/webhook` uses it.
+
 ## v2.61.0 — 2026-11-28
 
 Every workspace module is released at v2.61.0 (`release/v2.61.0`). No breaking changes.

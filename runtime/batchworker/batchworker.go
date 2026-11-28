@@ -1,6 +1,8 @@
 // Package batchworker provides a periodic batch processor that runs a
 // user-supplied function at a configurable interval with jitter, metrics,
-// panic recovery, and graceful shutdown.
+// panic recovery, and graceful shutdown, and at once when woken
+// ([Worker.Wake]). [DrainLeased] is the batch function's loop over work
+// claimed with a lease (deliveries, imports, fetches stored in a table).
 //
 // Use it for tasks like retrying failed webhooks, syncing external state,
 // cleaning up expired records, or any periodic batch operation.
@@ -39,6 +41,7 @@ type Worker struct {
 	logger   *slog.Logger
 	metrics  *metrics
 	done     chan struct{}
+	wake     chan struct{}
 	doneOnce sync.Once
 	started  atomic.Bool
 	stopped  bool
@@ -149,6 +152,20 @@ func New(name string, interval time.Duration, fn func(ctx context.Context) error
 		logger:   cfg.logger,
 		metrics:  newMetrics(cfg.registry),
 		done:     make(chan struct{}),
+		wake:     make(chan struct{}, 1),
+	}
+}
+
+// Wake runs the next batch at once instead of after the interval, for
+// example after a transaction committed new work. It is safe to call
+// concurrently, before Start and after Stop, and never blocks or runs the
+// batch in the caller. Calls coalesce: a wake during a batch runs one more
+// batch after it. The interval stays the fallback that catches work a lost
+// wake or a lapsed lease left behind.
+func (w *Worker) Wake() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -201,6 +218,9 @@ func (w *Worker) Start(ctx context.Context) error {
 			w.logger.Info("batch worker stopped", "name", w.name)
 			return nil
 		case <-timer.C:
+			w.runBatch(ctx)
+		case <-w.wake:
+			timer.Stop()
 			w.runBatch(ctx)
 		}
 	}

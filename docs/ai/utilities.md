@@ -239,6 +239,30 @@ for _, r := range settled {
 - `FanOutSettled[T]` — returns `[]Result[T]`. Never cancels siblings; each result carries its own `Err`. Panics are recovered per-goroutine.
 - `WithMaxGoroutines(n)` — limits concurrency via semaphore. `0` opts out to unbounded; negative values panic.
 - `PanicError` — includes the goroutine index, redacted panic marker, and stack trace. Raw panic payloads are not exposed.
+- `KeyedSlots[K]` — `NewKeyedSlots[K](total, perKey)` bounds work at once in all and per key, so one key cannot take every slot. `Acquire(ctx, key)` waits until ctx ends; `TryAcquire(key)` returns `(release, ok)` at once, `ok=false` holding nothing, for "busy, try again" before any work is done.
+
+## batchworker — Periodic and Leased Work
+
+`batchworker.New(name, interval, fn, opts...)` runs `fn` at start, every
+interval (with jitter) and at once after `Worker.Wake()` (calls coalesce;
+safe before Start and after Stop). Wake after the transaction that queued
+work commits; the interval catches lost wakes and lapsed leases.
+
+`DrainLeased` is the loop inside such a `fn` for rows claimed with a lease:
+
+```go
+n, err := batchworker.DrainLeased(ctx, batchworker.Lease{Duration: time.Minute, Batch: 20},
+    func(ctx context.Context, now, until time.Time) (Delivery, bool, error) { return store.ClaimDue(ctx, now, until) },
+    func(ctx context.Context, d Delivery) Delivery { return send(ctx, d) }, // ctx ends with the lease
+    func(ctx context.Context, d, outcome Delivery, until time.Time) error {
+        return store.Finish(ctx, outcome, until) // batchworker.ErrLeaseLost when another worker took it
+    })
+```
+
+Each item is claimed alone, so a slow run never outlives the leases of its
+last items; a lost lease is no error; `n == Batch` means more may be due.
+Schedule a failed HTTP attempt with `retry.Policy.AfterHTTP(attempt, status, err)`
+([resilience](resilience.md)).
 
 ## contextutil — Typed Context Keys
 

@@ -1,8 +1,9 @@
 // Package oauth2test is a local OpenID Connect provider for tests of
 // relying parties: discovery, JWKS, an authorization endpoint that signs the
 // configured person in at once, and a token endpoint that checks the client,
-// the redirect URI and the PKCE verifier and returns an RS256 ID token. It
-// needs no network beyond loopback and holds no real accounts.
+// the redirect URI and the PKCE verifier and returns an RS256 ID token and
+// a refresh token, which it redeems once (rotating). It needs no network
+// beyond loopback and holds no real accounts.
 package oauth2test
 
 import (
@@ -42,6 +43,10 @@ type Issuer struct {
 	issParameter bool
 	keyFetches   int
 	codes        map[string]grant
+	refreshes    map[string]bool
+	omitRefresh  bool
+	refreshCount int
+	resource     string
 }
 
 type grant struct {
@@ -66,7 +71,7 @@ func NewIssuer(t testing.TB, clientID, clientSecret string, redirectURIs ...stri
 	iss := &Issuer{
 		key: key, clientID: clientID, clientSecret: clientSecret, redirects: redirectURIs,
 		claims: map[string]any{"sub": "user-1", "email": "user@example.com", "email_verified": true, "name": "Test User"},
-		codes:  make(map[string]grant),
+		codes:  make(map[string]grant), refreshes: make(map[string]bool),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", iss.discovery)
@@ -178,7 +183,9 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, back.String(), http.StatusFound)
 }
 
-// token redeems a code once, for the right client, redirect URI and verifier.
+// token redeems a code once, for the right client, redirect URI and
+// verifier, or a refresh token once (it rotates); it records the resource
+// indicator of the request.
 func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
@@ -186,6 +193,13 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	}
 	if !i.clientAuthenticated(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
+		return
+	}
+	i.mu.Lock()
+	i.resource = r.PostFormValue("resource")
+	i.mu.Unlock()
+	if r.PostFormValue("grant_type") == "refresh_token" {
+		i.refresh(w, r.PostFormValue("refresh_token"))
 		return
 	}
 	i.mu.Lock()
@@ -204,7 +218,63 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": rand.Text(), "token_type": "Bearer", "expires_in": 300, "id_token": idToken,
+		"refresh_token": i.issueRefresh(),
 	})
+}
+
+// refresh redeems a refresh token: a known one once, answered with a new
+// access token and a new refresh token, unless [Issuer.OmitRefreshToken]
+// keeps the old one valid and sends none.
+func (i *Issuer) refresh(w http.ResponseWriter, token string) {
+	i.mu.Lock()
+	known, omit := i.refreshes[token], i.omitRefresh
+	if known {
+		i.refreshCount++
+		if !omit {
+			delete(i.refreshes, token)
+		}
+	}
+	i.mu.Unlock()
+	if !known {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+		return
+	}
+	answer := map[string]any{"access_token": rand.Text(), "token_type": "Bearer", "expires_in": 300}
+	if !omit {
+		answer["refresh_token"] = i.issueRefresh()
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+func (i *Issuer) issueRefresh() string {
+	token := rand.Text()
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.refreshes[token] = true
+	return token
+}
+
+// OmitRefreshToken makes refresh answers carry no refresh token, so the
+// one redeemed stays valid, as providers that do not rotate answer.
+func (i *Issuer) OmitRefreshToken(omit bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.omitRefresh = omit
+}
+
+// Refreshes is how many refresh tokens were redeemed.
+func (i *Issuer) Refreshes() int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.refreshCount
+}
+
+// Resource is the resource indicator (RFC 8707) of the last token request,
+// empty when it sent none.
+func (i *Issuer) Resource() string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.resource
 }
 
 func (i *Issuer) clientAuthenticated(r *http.Request) bool {

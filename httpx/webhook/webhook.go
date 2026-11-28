@@ -360,20 +360,17 @@ func (d *Dispatcher) outcome(del Delivery, status int) error {
 	case status >= 200 && status < 300:
 		log(slog.LevelDebug, "webhook delivered")
 		return nil
-	case status == http.StatusTooManyRequests || status == http.StatusRequestTimeout:
-		// 429 / 408 are transient receiver pressure — retry (honour
-		// Retry-After at the policy layer via retry.DoWith; we only
-		// classify retryability).
-		log(slog.LevelWarn, "webhook rate-limited/timeout; will retry")
+	case retry.RetryableStatus(status):
+		// 408 / 429 are transient receiver pressure, 5xx a failing
+		// receiver: retry (honour Retry-After at the policy layer via
+		// retry.DoWith; we only classify retryability).
+		log(slog.LevelWarn, "webhook rate-limited, timed out or 5xx; will retry")
 		return retryable(err)
 	case status >= 300 && status < 400:
 		// Redirect responses that survived CheckRedirect are permanent —
 		// retrying will observe the same 3xx. Do not mislabel as 4xx.
 		log(slog.LevelWarn, "webhook 3xx; giving up")
 		return permanent(err)
-	case status >= 500:
-		log(slog.LevelWarn, "webhook 5xx; will retry")
-		return retryable(err)
 	default:
 		// 4xx (and other non-2xx/3xx/5xx): receiver said "don't retry".
 		log(slog.LevelWarn, "webhook 4xx; giving up")

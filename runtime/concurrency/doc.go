@@ -21,5 +21,7 @@
 // Use [WithMaxGoroutines] to bound parallelism.
 //
 // [KeyedSlots] bound work that runs at once in all and per key (uploads
-// and downloads per caller), so one key cannot take every slot.
+// and downloads per caller), so one key cannot take every slot:
+// [KeyedSlots.Acquire] waits for a slot, [KeyedSlots.TryAcquire] refuses at
+// once when none is free.
 package concurrency

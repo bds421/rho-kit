@@ -24,6 +24,7 @@ Buildable golden-path evidence lives in `cmd/kit-new` scaffold tests and
 | Sign service-to-service HTTP requests with replay protection | `httpx/sign` + `httpx/middleware/signedrequest` |
 | Verify JWTs from a JWKS endpoint | `security/jwtutil` |
 | Browser OIDC login across replicas | `auth/oauth2` + `auth/oauth2/redis` |
+| Act as the OAuth client of a third party (MCP server, meeting tool) and keep its tokens fresh | `auth/oauth2.Connector` (`Start`, `Finish`, `Fresh`) |
 | Project a verified identity for HTTP/gRPC/audit | `security/identity` |
 | Revoke JWTs after logout | `security/jwtutil/revocation` |
 | Issue/verify opaque API keys for external/customer access | `security/apikey` + `httpx/middleware/apikey` + `app/apikey` |
@@ -385,6 +386,27 @@ flow, _ := oauth2.NewFlow(redisStore.States(), oauth2.WithFlowHTTPClient(guarded
 url, err := flow.Start(w, r, oauth2.StartRequest{Config: cfg, Key: providerID})
 // callback:
 res, err := flow.Finish(w, r, func(ctx context.Context, key string) (oauth2.Config, error) { return load(ctx, key) })
+```
+
+An application that calls a third party's API on a person's behalf (an MCP
+server, a meeting tool) is that party's OAuth client, not a relying party:
+`oauth2.Connector` runs the code flow with PKCE (S256) and the resource
+indicator (RFC 8707) without OpenID Connect. `Start` takes the `Provider`
+(endpoints from discovery or configuration), a caller key (`Binding`, such
+as user and session) and the caller's `Data`; `Finish` takes the state once,
+refuses another binding and an answer of another issuer (RFC 9207), and
+exchanges the code. The caller seals the returned tokens with
+`crypto/envelope` and keeps them fresh with `Fresh`, which refreshes ahead
+of expiry under the caller's lock (`TokenStore.UpdateToken`), so a rotating
+refresh token is redeemed once across processes.
+
+```go
+c, _ := oauth2.NewConnector(redisStore.States(), oauth2.WithConnectorHTTPClient(guarded))
+url, err := c.Start(ctx, oauth2.ConnectStart{Provider: p, Binding: userID + "/" + sessionID, Data: connectionJSON})
+// callback:
+got, err := c.Finish(ctx, userID+"/"+sessionID, oauth2.AnswerFrom(r.URL.Query()), resolve)
+// before each call:
+tok, err := c.Fresh(ctx, p, stored, connectionTokens) // ErrGrantRefused: connect again
 ```
 
 ```go

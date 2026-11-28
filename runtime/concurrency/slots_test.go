@@ -89,3 +89,25 @@ func TestNewKeyedSlots_PanicsOnBounds(t *testing.T) {
 	assert.Panics(t, func() { NewKeyedSlots[string](0, 1) })
 	assert.Panics(t, func() { NewKeyedSlots[string](1, 0) })
 }
+
+func TestKeyedSlots_TryAcquireNeverWaits(t *testing.T) {
+	s := NewKeyedSlots[string](2, 1)
+	a, ok := s.TryAcquire("ada")
+	require.True(t, ok)
+	_, ok = s.TryAcquire("ada")
+	assert.False(t, ok, "a key's second slot")
+	b, ok := s.TryAcquire("bob")
+	require.True(t, ok)
+	_, ok = s.TryAcquire("eve")
+	assert.False(t, ok, "all slots")
+	assert.Equal(t, 2, s.Keys(), "a refused key is not kept")
+	a()
+	a()
+	c, ok := s.TryAcquire("eve")
+	require.True(t, ok, "a released slot is free again, once")
+	_, ok = s.TryAcquire("ada")
+	assert.False(t, ok)
+	b()
+	c()
+	assert.Zero(t, s.Keys())
+}

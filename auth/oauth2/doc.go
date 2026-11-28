@@ -15,9 +15,14 @@
 //
 // [Client.SessionFromRequest] loads the session cookie established by
 // the login/callback handlers; [WithTokenRefresh] refreshes its access
-// token transparently. [NewClientCredentials] covers outbound
-// client-credentials tokens, and [Client.OAuth2Config] is the escape
-// hatch for other golang.org/x/oauth2 flows.
+// token transparently. [Flow] runs the same sign-in for an application
+// that keeps its own sessions. [Connector] is the application as the
+// OAuth client of a third party (an MCP server, a meeting tool): the code
+// flow with PKCE and resource indicator, the RFC 9207 issuer check, and
+// [Connector.Fresh] refreshing stored tokens under the caller's lock.
+// [NewClientCredentials] covers outbound client-credentials tokens, and
+// [Client.OAuth2Config] is the escape hatch for other golang.org/x/oauth2
+// flows.
 //
 // # Use this package when
 //

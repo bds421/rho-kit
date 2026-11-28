@@ -80,6 +80,24 @@ retry.WithRetryIf(retry.RetryIfNotPermanent)
 
 Skips retry when error wraps `apperror.PermanentError`. Use this for most external calls to avoid retrying structurally broken requests.
 
+### Scheduled Retries of HTTP Attempts
+
+Work retried by storing its next attempt time (a leased delivery, see
+`batchworker.DrainLeased` in [utilities](utilities.md)) asks the policy what
+follows an attempt instead of waiting in place:
+
+```go
+delay, again := policy.AfterHTTP(d.Attempts, status, err)
+if again { d.NextAttemptAt = now.Add(delay) } else { d.NextAttemptAt = nil }
+```
+
+2xx is done; 408, 429 and 5xx back off (`Delay(attempt-1)`, a positive
+`DelayOverride` such as Retry-After, both capped at `MaxDelay`); other
+answers are final; with no answer `RetryIf` decides (an attempt its lease cut
+short fails with `context.DeadlineExceeded` and is retried); an attempt past
+`MaxRetries` stops. `retry.RetryableStatus(status)` is the status rule alone,
+which `httpx/webhook` uses too.
+
 ## Circuit Breaker
 
 Three states: **Closed** (normal) → **Open** (fail fast) → **Half-Open** (probe).

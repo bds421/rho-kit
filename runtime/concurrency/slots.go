@@ -56,11 +56,38 @@ func (s *KeyedSlots[K]) Acquire(ctx context.Context, key K) (release func(), err
 		s.leave(key, mine)
 		return nil, fmt.Errorf("concurrency: wait for a slot: %w", context.Cause(ctx))
 	}
+	return s.releaser(key, mine), nil
+}
+
+// TryAcquire takes one of key's slots and one of all without waiting: ok
+// is false, and nothing is held, when all slots or all of key's are taken.
+// A caller refused this way may answer "busy" before it has done anything
+// a retry would repeat. release gives both slots back; calling it again
+// does nothing.
+func (s *KeyedSlots[K]) TryAcquire(key K) (release func(), ok bool) {
+	mine := s.join(key)
+	select {
+	case mine.held <- struct{}{}:
+	default:
+		s.leave(key, mine)
+		return nil, false
+	}
+	select {
+	case s.total <- struct{}{}:
+	default:
+		<-mine.held
+		s.leave(key, mine)
+		return nil, false
+	}
+	return s.releaser(key, mine), true
+}
+
+func (s *KeyedSlots[K]) releaser(key K, mine *keySlots) func() {
 	return sync.OnceFunc(func() {
 		<-s.total
 		<-mine.held
 		s.leave(key, mine)
-	}), nil
+	})
 }
 
 func (s *KeyedSlots[K]) join(key K) *keySlots {

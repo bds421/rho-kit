@@ -266,7 +266,7 @@ func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve Resolver) 
 		return Result{}, ErrStateMismatch
 	}
 	b.clear(w, state)
-	entry, err := f.take(r.Context(), state)
+	entry, err := takeState(r.Context(), f.state, state)
 	if err != nil {
 		return Result{}, err
 	}
@@ -325,21 +325,6 @@ func (f *Flow) answeredBy(r *http.Request, cfg Config, entry StateEntry) (*oidc.
 func sameCallback(r *http.Request, redirectURL string) bool {
 	u, err := url.Parse(redirectURL)
 	return err == nil && u.EscapedPath() == r.URL.EscapedPath()
-}
-
-func (f *Flow) take(ctx context.Context, state string) (StateEntry, error) {
-	if taker, ok := f.state.(stateTaker); ok {
-		return taker.Take(ctx, state)
-	}
-	entry, err := f.state.Get(ctx, state)
-	if err != nil {
-		return StateEntry{}, err
-	}
-	if err := f.state.Delete(ctx, state); err != nil {
-		// A state that may be replayed is not used.
-		return StateEntry{}, redact.WrapError("oauth2: delete state", err)
-	}
-	return entry, nil
 }
 
 func (f *Flow) exchange(ctx context.Context, provider *oidc.Provider, cfg Config, entry StateEntry, code string) (Result, error) {

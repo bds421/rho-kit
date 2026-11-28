@@ -128,6 +128,7 @@ row you start from:
 | Stream large uploads and downloads past the buffering request timeout, with idle, minimum-rate and total deadlines per route | `stack.WithStreamingRoutes(stack.StreamingRoute{Pattern, Timeout, Idle, MinRate})` | [http](docs/ai/http.md) |
 | Distributed locking | `data/lock/redislock` | [redis](docs/ai/redis.md) |
 | Fan-out N tasks concurrently | `runtime/concurrency` (FanOut, FanOutSettled) | [utilities](docs/ai/utilities.md) |
+| Bound work at once in all and per key, waiting or refusing at once | `runtime/concurrency.KeyedSlots` (`Acquire(ctx, key)` waits, `TryAcquire(key)` returns `release, ok` without waiting) | [utilities](docs/ai/utilities.md) |
 | Composable lifecycle | `runtime/lifecycle` (Runner, Component) | [utilities](docs/ai/utilities.md) |
 | Typed context keys | `core/contextutil` | [utilities](docs/ai/utilities.md) |
 | Struct-tag config loading | `core/config` | [bootstrap](docs/ai/bootstrap.md) |
@@ -157,6 +158,7 @@ row you start from:
 | Verify JWTs (JWKS) | `security/jwtutil` | [security](docs/ai/security.md) |
 | Revoke JWTs after logout | `security/jwtutil/revocation` | [security](docs/ai/security.md) |
 | OAuth2 / OIDC relying-party client (login via Auth0 / Keycloak / Cognito / Google / Okta) | `app/oidc` + `auth/oauth2/redis` for multi-replica browser sessions (PKCE, state/nonce CSRF guards, `/oauth/*` routes); use raw `auth/oauth2` for custom mounts; `auth/oauth2.Flow` when the application keeps its own sessions or configures providers at runtime; `auth/oauth2/oauth2test` as a local provider in tests | [security](docs/ai/security.md) |
+| Call a third party's API as its OAuth client (MCP servers, meeting tools): code flow with PKCE, resource indicator, RFC 9207 issuer check, refresh under the caller's lock | `auth/oauth2.Connector` (`Start(ctx, ConnectStart{Provider, Binding, Data})`, `Finish(ctx, binding, AnswerFrom(query), resolver)`, `Fresh(ctx, provider, current, TokenStore)`) | [security](docs/ai/security.md) |
 | Obtain outbound OAuth client-credentials token | `auth/oauth2.NewClientCredentials` (lifecycle component; deadline-safe serialized refresh + health/metrics) | [security](docs/ai/security.md) |
 | Read the canonical authenticated principal | `security/identity` (`FromContext`; mapped verified claims only) | [security](docs/ai/security.md) |
 | mTLS between services | `security/netutil` | [security](docs/ai/security.md) |
@@ -232,7 +234,8 @@ row you start from:
 | Leader election | `infra/leaderelection` (`pgadvisory`/`redislock`) | [redis](docs/ai/redis.md) |
 | Run scheduled tasks (cron) | `runtime/cron` (Scheduler) | [utilities](docs/ai/utilities.md) |
 | Persist cron schedules across restarts (operator-editable) | `data/cron/pgstore` (Add/Upsert/Remove/Enable/List + ApplyTo wires enabled records to a runtime/cron.Scheduler given a jobs map) | [database](docs/ai/sqldb.md) |
-| Batched background workers | `runtime/batchworker` (Worker) | [utilities](docs/ai/utilities.md) |
+| Batched background workers, every interval or at once when woken | `runtime/batchworker` (Worker, `Wake()`) | [utilities](docs/ai/utilities.md) |
+| Work through due rows claimed with a lease (deliveries, imports, fetches), one at a time | `runtime/batchworker.DrainLeased(ctx, Lease{Duration, Batch}, claim, attempt, finish)` + `ErrLeaseLost`; schedule the retry with `retry.Policy.AfterHTTP(attempt, status, err)` (2xx done, 408/429/5xx backoff, other final) | [utilities](docs/ai/utilities.md) |
 | In-process event bus (domain events) | `runtime/eventbus` (Bus, Publish, Subscribe) | [utilities](docs/ai/utilities.md) |
 | Feature flags / runtime toggles | `flags` (register via `app/flags`) | [utilities](docs/ai/utilities.md) |
 | Atomic file writes | `io/atomicfile` | [utilities](docs/ai/utilities.md) |

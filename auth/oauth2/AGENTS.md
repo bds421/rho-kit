@@ -121,6 +121,32 @@ or UserInfo without re-discovering endpoints.
   implements `ReplayCache` (`auth/oauth2/redis` does), else in-process;
   `WithFlowReplayCache` sets one. The caller ends its sessions by
   `Result.SID` or subject and answers 200, or 400 `{"error":"invalid_request"}`
+- Client of a third party (MCP servers, meeting tools; no OpenID Connect):
+  `NewConnector(stateStore, opts...)`. `Connector.Start(ctx,
+  ConnectStart{Provider, Binding, Data})` stores state and PKCE verifier
+  with the caller key `Binding` (user and session) and returns the
+  authorization URL (S256 challenge, scopes, RFC 8707 `resource`).
+  `Connector.Finish(ctx, binding, AnswerFrom(query), resolver)` takes the
+  state once, refuses another binding (`ErrStateMismatch`), an expired or
+  unknown state (`ErrStateNotFound`), an error answer (`ErrProviderError`)
+  and an answer of another issuer (`ErrIssuerMismatch`: the resolved
+  `Provider.Issuer` must be the one the start named, `iss` must equal it
+  when sent or when `Provider.IssParameter`), then exchanges the code with
+  verifier and resource and returns `Connected{Data, Token}`
+  (`ErrCodeExchange`; bearer tokens only). The `ProviderResolver` rebuilds
+  the `Provider{Issuer, IssParameter, AuthURL, TokenURL, ClientID,
+  ClientSecret, AuthStyle, RedirectURL, Scopes, Resource}` from `Data`, so
+  endpoints found by discovery and secrets looked up again work.
+  `Connector.Fresh(ctx, provider, current, tokenStore)` refreshes a token
+  that `Connector.Stale` (refresh token, expiry within
+  `WithConnectorRefreshAhead`, 1 min) or the store's optional `RenewalDue`
+  names, inside `TokenStore.UpdateToken` (the caller's cross-process lock)
+  and only while the token stored under it is still due; an answer without
+  a refresh token keeps the old one; a failed refresh returns tokens
+  another process stored meanwhile (`TokenStore.Token`), else
+  `ErrGrantRefused` (4xx: sign in again) or `ErrTokenRefresh` (transient).
+  `WithConnectorHTTPClient`, `WithConnectorStateTTL` (10 min),
+  `WithConnectorClock`
 - `oauth2test.NewIssuer(t, clientID, clientSecret, redirectURIs...)`: a local
   OIDC provider for tests over https (discovery, JWKS, an authorize endpoint that signs
   `SetClaims` in at once or answers `access_denied` after `Deny(true)`, the
@@ -187,6 +213,11 @@ value persisted at login. No transport-only trust shortcut is taken.
 - Flow mix-up: an answer of another provider (another callback URL, an iss
   naming itself, a key naming another issuer now) and a missing or wrong
   iss where announced are refused before any code exchange
+- Connector: public and confidential clients with PKCE, scopes and resource;
+  another binding, used, forged and expired states, error answers and
+  answers of another issuer refused; refresh ahead of expiry only, once
+  across concurrent callers, rotation, a kept refresh token, refused and
+  failing refreshes, tokens stored meanwhile, renewal the store asks for
 - MemorySessionStore + MemoryStateStore TTL expiry
 - Absolute lifetime cap (incl. refresh TTL cap), idle timeout with
   header/context background markers, activity write throttling, logout
