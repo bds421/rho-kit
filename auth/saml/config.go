@@ -2,6 +2,7 @@ package saml
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -72,8 +73,27 @@ func (c Config) validate() error {
 		return fmt.Errorf("%w: the service provider's key and certificate are required", ErrInvalidConfig)
 	case !c.SPKey.PublicKey.Equal(c.SPCertificate.PublicKey):
 		return fmt.Errorf("%w: the service provider's certificate is not its key's", ErrInvalidConfig)
+	case !strongKey(&c.SPKey.PublicKey):
+		return fmt.Errorf("%w: the service provider's key is weaker than RSA 2048", ErrInvalidConfig)
+	}
+	for _, cert := range c.IdPCertificates {
+		if cert == nil || !strongKey(cert.PublicKey) {
+			return fmt.Errorf("%w: an identity provider certificate's key is weaker than RSA 2048 or P-256", ErrInvalidConfig)
+		}
 	}
 	return nil
+}
+
+// strongKey reports whether pub is RSA of at least 2048 bits or ECDSA on
+// P-256 or a larger curve; other key types are not accepted.
+func strongKey(pub any) bool {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		return k.N.BitLen() >= 2048
+	case *ecdsa.PublicKey:
+		return k.Curve != nil && k.Curve.Params().BitSize >= 256
+	}
+	return false
 }
 
 func httpsURL(raw string) bool {

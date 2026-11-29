@@ -135,8 +135,13 @@ type Answer struct {
 	SignAssertion, SignResponse bool
 	// SHA1 signs with RSA-SHA1 and SHA-1 digests.
 	SHA1 bool
-	// Edit changes the document after it was signed (signature wrapping).
-	Edit func(doc *etree.Document)
+	// Status is the StatusCode; empty means Success.
+	Status string
+	// Unsigned changes the assertion before it is signed (a wrong but
+	// validly signed answer); Edit changes the document after it was
+	// signed (signature wrapping).
+	Unsigned func(assertion *etree.Element)
+	Edit     func(doc *etree.Document)
 }
 
 // Answer is a correct answer to r at now for the audience audience: the
@@ -157,6 +162,9 @@ func (i *IdP) Answer(r Request, audience string, now time.Time) Answer {
 func (i *IdP) Response(t testing.TB, a Answer) string {
 	t.Helper()
 	assertion := i.assertion(a)
+	if a.Unsigned != nil {
+		a.Unsigned(assertion)
+	}
 	if a.SignAssertion {
 		assertion = i.sign(t, assertion, a.SHA1)
 	}
@@ -171,7 +179,11 @@ func (i *IdP) Response(t testing.TB, a Answer) string {
 		resp.CreateAttr("InResponseTo", a.InResponseTo)
 	}
 	resp.CreateElement("saml:Issuer").SetText(a.Issuer)
-	resp.CreateElement("samlp:Status").CreateElement("samlp:StatusCode").CreateAttr("Value", "urn:oasis:names:tc:SAML:2.0:status:Success")
+	status := a.Status
+	if status == "" {
+		status = "urn:oasis:names:tc:SAML:2.0:status:Success"
+	}
+	resp.CreateElement("samlp:Status").CreateElement("samlp:StatusCode").CreateAttr("Value", status)
 	resp.AddChild(assertion)
 	if a.SignResponse {
 		resp = i.sign(t, resp, a.SHA1)

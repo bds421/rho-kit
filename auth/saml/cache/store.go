@@ -67,6 +67,11 @@ func (s *Store) Put(ctx context.Context, relayState string, r saml.Request, ttl 
 	if err := s.backend.Set(ctx, s.prefix+"request:"+relayState, b, ttl); err != nil {
 		return fmt.Errorf("saml/cache: store request: %w", err)
 	}
+	// The in-memory cache buffers writes; Sync makes the request readable
+	// before the browser is sent away.
+	if syncer, ok := s.backend.(interface{ Sync() }); ok {
+		syncer.Sync()
+	}
 	return nil
 }
 
@@ -77,11 +82,15 @@ func (s *Store) Take(ctx context.Context, relayState string) (saml.Request, erro
 		return saml.Request{}, saml.ErrRequestNotFound
 	}
 	b, err := s.backend.Take(ctx, s.prefix+"request:"+relayState)
+	return decode(b, err)
+}
+
+func decode(b []byte, err error) (saml.Request, error) {
 	if errors.Is(err, sharedcache.ErrCacheMiss) {
 		return saml.Request{}, saml.ErrRequestNotFound
 	}
 	if err != nil {
-		return saml.Request{}, fmt.Errorf("saml/cache: take request: %w", err)
+		return saml.Request{}, fmt.Errorf("saml/cache: read request: %w", err)
 	}
 	if len(b) > maxRequestBytes {
 		return saml.Request{}, errors.New("saml/cache: stored request exceeds maximum size")
@@ -91,6 +100,16 @@ func (s *Store) Take(ctx context.Context, relayState string) (saml.Request, erro
 		return saml.Request{}, errors.New("saml/cache: stored request is invalid")
 	}
 	return r, nil
+}
+
+// Get implements saml.RequestStore.
+func (s *Store) Get(ctx context.Context, relayState string) (saml.Request, error) {
+	key := s.prefix + "request:" + relayState
+	if sharedcache.ValidateKey(key) != nil {
+		return saml.Request{}, saml.ErrRequestNotFound
+	}
+	b, err := s.backend.Get(ctx, key)
+	return decode(b, err)
 }
 
 // Remember implements saml.ReplayCache with the backend's SetNX.

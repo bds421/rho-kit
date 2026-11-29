@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/beevik/etree"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +32,7 @@ const (
 // harness is a service provider with one identity provider at a fixed
 // time.
 type harness struct {
-	t    *testing.T
+	t    testing.TB
 	idp  *samltest.IdP
 	cfg  saml.Config
 	flow *saml.Flow
@@ -45,7 +47,7 @@ var keys struct {
 	spCert *x509.Certificate
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t testing.TB) *harness {
 	t.Helper()
 	keys.once.Do(func() {
 		keys.idp = samltest.NewIdP(t)
@@ -122,8 +124,15 @@ func TestSignIn(t *testing.T) {
 	assert.Equal(t, http.SameSiteNoneMode, s.cookie.SameSite)
 	assert.Equal(t, "/", s.cookie.Path)
 
-	res, err := h.finish(s, h.answer(s))
+	a := h.answer(s)
+	a.Unsigned = func(as *etree.Element) {
+		as.FindElement("./AttributeStatement/Attribute[@Name='email']").CreateAttr("FriendlyName", "mail")
+	}
+	res, err := h.finish(s, a)
 	require.NoError(t, err)
+	assert.Equal(t, a.AssertionID, res.AssertionID)
+	assert.Equal(t, []string{"user@example.com"}, res.FriendlyNames["mail"])
+	assert.NotContains(t, res.Attributes, "mail")
 	assert.Equal(t, "p1", res.Key)
 	assert.Equal(t, "intent", res.Data)
 	assert.Equal(t, "/home", res.RedirectTo)
@@ -236,10 +245,28 @@ func TestFinishRefusesWrongAnswers(t *testing.T) {
 		"not yet valid": func(a *samltest.Answer, now time.Time) {
 			a.NotBefore = now.Add(3 * time.Minute)
 		},
-		"issued too long ago":  func(a *samltest.Answer, now time.Time) { a.IssueInstant = now.Add(-6 * time.Minute) },
-		"issued in the future": func(a *samltest.Answer, now time.Time) { a.IssueInstant = now.Add(3 * time.Minute) },
-		"other NameID format":  func(a *samltest.Answer, _ time.Time) { a.NameIDFormat = saml.NameIDEmail },
-		"empty NameID":         func(a *samltest.Answer, _ time.Time) { a.NameID = "" },
+		"issued too long ago":   func(a *samltest.Answer, now time.Time) { a.IssueInstant = now.Add(-6 * time.Minute) },
+		"issued in the future":  func(a *samltest.Answer, now time.Time) { a.IssueInstant = now.Add(3 * time.Minute) },
+		"other NameID format":   func(a *samltest.Answer, _ time.Time) { a.NameIDFormat = saml.NameIDEmail },
+		"empty NameID":          func(a *samltest.Answer, _ time.Time) { a.NameID = "" },
+		"wrong response issuer": func(a *samltest.Answer, _ time.Time) { a.Issuer = "https://other.example.com" },
+		"non-Success status": func(a *samltest.Answer, _ time.Time) {
+			a.Status = "urn:oasis:names:tc:SAML:2.0:status:Requester"
+		},
+		"expired confirmation": func(a *samltest.Answer, now time.Time) {
+			a.Unsigned = func(as *etree.Element) {
+				as.FindElement("./Subject/SubjectConfirmation/SubjectConfirmationData").
+					CreateAttr("NotOnOrAfter", now.Add(-3*time.Minute).UTC().Format(time.RFC3339))
+			}
+		},
+		"holder-of-key confirmation": func(a *samltest.Answer, _ time.Time) {
+			a.Unsigned = func(as *etree.Element) {
+				as.FindElement("./Subject/SubjectConfirmation").CreateAttr("Method", "urn:oasis:names:tc:SAML:2.0:cm:holder-of-key")
+			}
+		},
+		"no conditions": func(a *samltest.Answer, _ time.Time) {
+			a.Unsigned = func(as *etree.Element) { as.RemoveChild(as.SelectElement("Conditions")) }
+		},
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -262,4 +289,23 @@ func TestNewFlowFailsFast(t *testing.T) {
 	assert.Panics(t, func() { saml.NewFlow(store, store, saml.WithRequestTTL(0)) })
 	_, err := h.flow.Start(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), saml.StartRequest{Config: h.cfg})
 	assert.ErrorIs(t, err, saml.ErrInvalidConfig)
+}
+
+// FuzzFinish: no posted answer, however malformed, panics Finish or
+// signs anyone in (each answer is for a request it does not name).
+func FuzzFinish(f *testing.F) {
+	h := newHarness(f)
+	s := h.start()
+	a := h.answer(s)
+	a.SignResponse = true
+	raw, err := base64.StdEncoding.DecodeString(h.idp.Response(f, a))
+	require.NoError(f, err)
+	f.Add(raw)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		h := newHarness(t)
+		s := h.start()
+		if _, err := h.post("/saml/acs/p1", s.req.RelayState, base64.StdEncoding.EncodeToString(data), s.cookie); err == nil {
+			t.Fatal("a fuzzed answer verified")
+		}
+	})
 }

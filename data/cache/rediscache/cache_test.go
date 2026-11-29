@@ -497,3 +497,15 @@ func TestCacheTakeReturnsAKeyOnce(t *testing.T) {
 	_, err = rc.Get(ctx, "k")
 	assert.ErrorIs(t, err, sharedcache.ErrCacheMiss)
 }
+
+func TestCacheTakeReportsServerErrors(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	rc, err := NewCache(client, "test", WithMetricsRegisterer(prometheus.NewRegistry()))
+	require.NoError(t, err)
+	mr.SetError("ERR unknown command getdel")
+	_, err = rc.Take(context.Background(), "k")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, sharedcache.ErrCacheMiss)
+}

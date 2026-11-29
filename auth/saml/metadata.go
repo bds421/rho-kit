@@ -66,7 +66,10 @@ var ErrInvalidMetadata = errors.New("saml: invalid identity provider metadata")
 
 // ParseIdPMetadata reads one identity provider's EntityDescriptor. An
 // EntitiesDescriptor (a federation's list) is refused: the caller names
-// the one provider it trusts.
+// the one provider it trusts. It checks neither a metadata signature nor
+// validUntil, so the metadata MUST come over a trusted channel: pasted by
+// an administrator or fetched over verified https from the provider's own
+// host. Whoever controls the metadata controls the trusted certificates.
 func ParseIdPMetadata(data []byte) (IdPMetadata, error) {
 	var ed types.EntityDescriptor
 	if err := xml.Unmarshal(data, &ed); err != nil {
@@ -110,6 +113,9 @@ func signingCertificates(descriptors []types.KeyDescriptor) ([]*x509.Certificate
 			cert, err := x509.ParseCertificate(der)
 			if err != nil {
 				return nil, fmt.Errorf("%w: a certificate does not parse", ErrInvalidMetadata)
+			}
+			if !strongKey(cert.PublicKey) {
+				return nil, fmt.Errorf("%w: a certificate's key is weaker than RSA 2048 or P-256", ErrInvalidMetadata)
 			}
 			certs = append(certs, cert)
 		}

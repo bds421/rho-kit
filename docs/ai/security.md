@@ -396,35 +396,45 @@ that keep their own sessions. `Start` signs an AuthnRequest (RSA-SHA256,
 HTTP-Redirect) for a `Config` given per sign-in, keeps it under a random
 RelayState in a `RequestStore` for 10 minutes and sets a `__Host-` binding
 cookie (SameSite=None: the identity provider posts back cross-site).
-`Finish` reads the posted answer (at most 256 KiB), takes the request once,
-requires the cookie, the configuration's ACS path and identity provider,
-and verifies the answer:
+`Finish` reads the posted answer (at most 256 KiB), checks the cookie
+against the stored request before taking it once (a leaked RelayState
+cannot use up another browser's sign-in), requires the configuration's ACS
+path and identity provider, and verifies the answer:
 
 - Before signatures are checked, every shape that signature wrapping
   (XSW 1 to 8) or comment truncation needs is refused: exactly one
-  Assertion in the whole document, a child of the Response, signed itself
-  by one Signature with one Reference to its ID; no comment, directive,
-  processing instruction, repeated ID or encrypted element; SHA-256 or
-  better only.
-- gosaml2 and goxmldsig then verify that assertion against the provider's
-  certificates. A signed Response does not make an unsigned assertion
-  acceptable.
+  Assertion in the whole document, a child of the Response, signed itself;
+  a Signature only as the Assertion's or the Response's child, one each,
+  with one Reference to its parent's ID and only enveloped-signature plus
+  exclusive c14n; no ds:Object, comment, directive, processing
+  instruction, repeated or prefixed ID or encrypted element; SHA-256 or
+  better only; at most 32 levels deep.
+- gosaml2 and goxmldsig then verify that assertion, trying the provider's
+  certificates one at a time, so a rotation with two certificates works
+  without KeyInfo. Keys under RSA 2048 or P-256 are refused in the
+  `Config` and the metadata. A signed Response does not make an unsigned
+  assertion acceptable.
 - On the verified data: Destination and Recipient are the ACS URL, the
   Audience is the SP entity ID, both InResponseTo name the stored request,
   the confirmation is bearer, NotBefore/NotOnOrAfter hold with 2 minutes
   skew, both IssueInstants are at most 5 minutes old, and the NameID has
   the configured format (persistent by default).
-- The assertion ID is recorded in the `ReplayCache` until NotOnOrAfter;
-  a second use fails with `ErrReplay`.
+- The signed assertion's ID is recorded in the `ReplayCache` until
+  NotOnOrAfter; a second use fails with `ErrReplay`.
 
-An answer without RelayState (IdP-initiated) fails with `ErrIdPInitiated`.
-Encrypted assertions, single logout and the artifact binding are not
-supported. `auth/saml/cache.New(backend, prefix)` implements both stores on
-`data/cache` (`rediscache` takes requests with GETDEL and records replays
-with SET NX). `saml.Metadata` publishes the SP's metadata with the signing
-certificate only; `saml.ParseIdPMetadata` reads one provider's
-EntityDescriptor. Tests run against `auth/saml/samltest`, a local identity
-provider that also writes the malformed answers.
+`Result.Attributes` are keyed by Name, the key to read; `FriendlyNames`,
+which a provider chooses freely, are kept apart. An answer without
+RelayState (IdP-initiated) fails with `ErrIdPInitiated`. Encrypted
+assertions, single logout and the artifact binding are not supported.
+`auth/saml/cache.New(backend, prefix)` implements both stores on
+`data/cache` (`rediscache` takes requests with GETDEL, Redis 6.2 or later,
+and records replays with SET NX). `saml.Metadata` publishes the SP's
+metadata with the signing certificate only. `saml.ParseIdPMetadata` reads
+one provider's EntityDescriptor and checks neither its signature nor
+validUntil: the metadata must come over a trusted channel (pasted by an
+administrator, or verified https from the provider's host). Tests run
+against `auth/saml/samltest`, a local identity provider that also writes
+the malformed answers.
 
 ```go
 store := samlcache.New(redisCache, "saml:")

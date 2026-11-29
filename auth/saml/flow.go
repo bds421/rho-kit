@@ -142,9 +142,10 @@ type Result struct {
 	// NameID is the subject as the provider names it, in NameIDFormat.
 	NameID, NameIDFormat string
 	SessionIndex         string
-	// Attributes are the assertion's attributes by Name; FriendlyNames
-	// are keys too when the provider sends them.
-	Attributes map[string][]string
+	// Attributes are the assertion's attributes by Name, the key a
+	// consumer reads. FriendlyNames are the same values by FriendlyName,
+	// for display only: a provider chooses them freely.
+	Attributes, FriendlyNames map[string][]string
 	// AssertionID and NotOnOrAfter are the assertion's; it is recorded as
 	// used until NotOnOrAfter.
 	AssertionID  string
@@ -165,13 +166,9 @@ func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve func(ctx c
 	if relayState == "" {
 		return Result{}, ErrIdPInitiated
 	}
-	stored, err := f.requests.Take(r.Context(), relayState)
+	stored, err := f.take(w, r, relayState)
 	if err != nil {
 		return Result{}, err
-	}
-	http.SetCookie(w, f.cookie(relayState, "", -1))
-	if !f.bound(r, relayState, stored) {
-		return Result{}, ErrBindingMismatch
 	}
 	cfg, err := resolve(r.Context(), stored.Key)
 	if err != nil {
@@ -201,6 +198,29 @@ func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve func(ctx c
 // cookie is the browser binding. SameSite is None: the identity provider
 // posts back cross-site, and a Lax or Strict cookie does not come along on
 // a cross-site POST. The binding value, not SameSite, refuses login CSRF.
+// take returns the request named by relayState once, and only to the
+// browser holding its binding cookie: the binding is checked before the
+// request is taken, so a leaked RelayState cannot use up the sign-in of
+// the browser that started it.
+func (f *Flow) take(w http.ResponseWriter, r *http.Request, relayState string) (Request, error) {
+	seen, err := f.requests.Get(r.Context(), relayState)
+	if err != nil {
+		return Request{}, err
+	}
+	if !f.bound(r, relayState, seen) {
+		return Request{}, ErrBindingMismatch
+	}
+	stored, err := f.requests.Take(r.Context(), relayState)
+	if err != nil {
+		return Request{}, err
+	}
+	http.SetCookie(w, f.cookie(relayState, "", -1))
+	if stored.ID != seen.ID || stored.Binding != seen.Binding {
+		return Request{}, ErrRequestNotFound
+	}
+	return stored, nil
+}
+
 func (f *Flow) cookie(relayState, binding string, ttl time.Duration) *http.Cookie {
 	return &http.Cookie{ //nolint:gosec // G124: SameSite=None is required for the cross-site POST; the cookie is __Host-, Secure and HttpOnly.
 		Name: cookiePrefix + hash(relayState)[:16], Value: binding, Path: "/",
@@ -228,7 +248,7 @@ func resultOf(stored Request, cfg Config, v verified) Result {
 	res := Result{
 		Key: stored.Key, Data: stored.Data, RedirectTo: stored.RedirectTo, Issuer: cfg.IdPEntityID,
 		NameID: a.Subject.NameID.Value, NameIDFormat: a.Subject.NameID.Format,
-		Attributes: map[string][]string{}, AssertionID: a.ID, NotOnOrAfter: v.until,
+		Attributes: map[string][]string{}, FriendlyNames: map[string][]string{}, AssertionID: a.ID, NotOnOrAfter: v.until,
 	}
 	if a.AuthnStatement != nil {
 		res.SessionIndex = a.AuthnStatement.SessionIndex
@@ -237,8 +257,8 @@ func resultOf(stored Request, cfg Config, v verified) Result {
 		for _, attr := range a.AttributeStatement.Attributes {
 			for _, value := range attr.Values {
 				res.Attributes[attr.Name] = append(res.Attributes[attr.Name], value.Value)
-				if attr.FriendlyName != "" && attr.FriendlyName != attr.Name {
-					res.Attributes[attr.FriendlyName] = append(res.Attributes[attr.FriendlyName], value.Value)
+				if attr.FriendlyName != "" {
+					res.FriendlyNames[attr.FriendlyName] = append(res.FriendlyNames[attr.FriendlyName], value.Value)
 				}
 			}
 		}

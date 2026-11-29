@@ -1,6 +1,7 @@
 package saml
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"time"
 
@@ -29,18 +30,15 @@ func verify(cfg Config, encoded, requestID string, now time.Time, l limits) (ver
 	if err != nil {
 		return verified{}, invalid("not base64")
 	}
-	if err := precheck(raw); err != nil {
-		return verified{}, err
-	}
-	sp, err := cfg.serviceProvider(func() time.Time { return now })
+	signedID, err := precheck(raw)
 	if err != nil {
 		return verified{}, err
 	}
-	resp, err := sp.ValidateEncodedResponse(encoded)
+	resp, err := validateWithAny(cfg, encoded, now)
 	if err != nil {
-		return verified{}, invalid("the signature or confirmation does not verify")
+		return verified{}, err
 	}
-	if len(resp.Assertions) != 1 || len(resp.EncryptedAssertions) != 0 {
+	if len(resp.Assertions) != 1 || len(resp.EncryptedAssertions) != 0 || resp.Assertions[0].ID != signedID {
 		return verified{}, invalid("exactly one assertion is required")
 	}
 	if resp.Destination != cfg.ACSURL {
@@ -64,6 +62,26 @@ func verify(cfg Config, encoded, requestID string, now time.Time, l limits) (ver
 		return verified{}, err
 	}
 	return verified{assertion: a, until: until}, nil
+}
+
+// validateWithAny verifies the response with one certificate at a time:
+// goxmldsig refuses a signature without KeyInfo when it trusts more than
+// one certificate, so a rotation (old and new certificate configured)
+// would otherwise refuse such a provider. A KeyInfo certificate must still
+// equal the one tried.
+func validateWithAny(cfg Config, encoded string, now time.Time) (*types.Response, error) {
+	for _, cert := range cfg.IdPCertificates {
+		one := cfg
+		one.IdPCertificates = []*x509.Certificate{cert}
+		sp, err := one.serviceProvider(func() time.Time { return now })
+		if err != nil {
+			return nil, err
+		}
+		if resp, err := sp.ValidateEncodedResponse(encoded); err == nil {
+			return resp, nil
+		}
+	}
+	return nil, invalid("the signature or confirmation does not verify")
 }
 
 func issuedRecently(at, now time.Time, l limits) error {

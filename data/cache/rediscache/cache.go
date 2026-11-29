@@ -598,9 +598,10 @@ func (rc *Cache) SetNX(ctx context.Context, key string, value []byte, ttl time.D
 	return ok, nil
 }
 
-// Take implements [sharedcache.Taker] with GETDEL, so of callers taking
-// key at once exactly one gets its value. A value over the configured
-// maximum size is removed and refused with ErrValueTooLarge.
+// Take implements [sharedcache.Taker] with GETDEL (Redis 6.2 or later), so
+// of callers taking key at once exactly one gets its value; only a missing
+// key is ErrCacheMiss. A value over the configured maximum size is removed
+// and refused with ErrValueTooLarge.
 func (rc *Cache) Take(ctx context.Context, key string) (val []byte, err error) {
 	ctx, span := rc.startSpan(ctx, "cache.Take")
 	defer func() { recordResult(span, err); span.End() }()
@@ -611,7 +612,9 @@ func (rc *Cache) Take(ctx context.Context, key string) (val []byte, err error) {
 		return nil, err
 	}
 	val, err = rc.client.GetDel(ctx, rc.redisKey(key)).Bytes()
-	if errors.Is(err, goredis.Nil) || isServerCmdError(err) {
+	// Only a missing key is a miss: a server error (GETDEL unknown before
+	// Redis 6.2, WRONGTYPE) must not look like an expired token.
+	if errors.Is(err, goredis.Nil) {
 		rc.metrics.misses.WithLabelValues(rc.name).Inc()
 		return nil, sharedcache.ErrCacheMiss
 	}

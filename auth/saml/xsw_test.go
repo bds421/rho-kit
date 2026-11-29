@@ -118,53 +118,87 @@ func TestFinishRefusesSignatureWrapping(t *testing.T) {
 	}
 }
 
+// malformed are documents with one signed assertion that precheck refuses.
+var malformed = map[string]func(doc *etree.Document){
+	"two assertions": func(doc *etree.Document) {
+		a := signedAssertion(doc).Copy()
+		a.CreateAttr("ID", "_second")
+		doc.Root().AddChild(a)
+	},
+	"assertion outside the response's children": func(doc *etree.Document) {
+		root := doc.Root()
+		a := signedAssertion(doc)
+		root.RemoveChild(a)
+		ext := etree.NewElement("samlp:Extensions")
+		ext.AddChild(a)
+		root.InsertChildAt(root.SelectElement("Status").Index(), ext)
+	},
+	"comment in NameID": func(doc *etree.Document) {
+		// "user-1" verifies, and a truncating reader would see "user".
+		n := signedAssertion(doc).FindElement("./Subject/NameID")
+		n.SetText("user")
+		n.CreateComment("x")
+		n.CreateText("-1")
+	},
+	"processing instruction": func(doc *etree.Document) {
+		signedAssertion(doc).CreateProcInst("evil", "x")
+	},
+	"signature naming another element": func(doc *etree.Document) {
+		ref := signedAssertion(doc).FindElement("./Signature/SignedInfo/Reference")
+		ref.CreateAttr("URI", "#"+doc.Root().SelectAttrValue("ID", ""))
+	},
+	"duplicate ID": func(doc *etree.Document) {
+		doc.Root().CreateAttr("ID", signedAssertion(doc).SelectAttrValue("ID", ""))
+	},
+	"PKCS#1 v1.5 encrypted assertion": func(doc *etree.Document) {
+		root := doc.Root()
+		a := signedAssertion(doc)
+		enc := etree.NewElement("saml:EncryptedAssertion")
+		data := enc.CreateElement("xenc:EncryptedData")
+		data.CreateAttr("xmlns:xenc", "http://www.w3.org/2001/04/xmlenc#")
+		data.CreateElement("xenc:EncryptionMethod").CreateAttr("Algorithm", "http://www.w3.org/2001/04/xmlenc#rsa-1_5")
+		root.InsertChildAt(a.Index(), enc)
+		root.RemoveChild(a)
+	},
+	"empty Reference URI": func(doc *etree.Document) {
+		signedAssertion(doc).FindElement("./Signature/SignedInfo/Reference").CreateAttr("URI", "")
+	},
+	"two signatures": func(doc *etree.Document) {
+		a := signedAssertion(doc)
+		a.AddChild(a.SelectElement("Signature").Copy())
+	},
+	"nested signature": func(doc *etree.Document) {
+		a := signedAssertion(doc)
+		a.SelectElement("Subject").AddChild(a.SelectElement("Signature").Copy())
+	},
+	"HMAC signature method": func(doc *etree.Document) {
+		signedAssertion(doc).FindElement("./Signature/SignedInfo/SignatureMethod").
+			CreateAttr("Algorithm", "http://www.w3.org/2001/04/xmldsig-more#hmac-sha256")
+	},
+	"other transforms": func(doc *etree.Document) {
+		ts := signedAssertion(doc).FindElement("./Signature/SignedInfo/Reference/Transforms")
+		ts.RemoveChild(ts.ChildElements()[1])
+	},
+	"prefixed ID": func(doc *etree.Document) {
+		a := signedAssertion(doc)
+		a.CreateAttr("xmlns:x", "urn:example")
+		a.CreateAttr("x:ID", "_other")
+	},
+	"deep nesting": func(doc *etree.Document) {
+		root := doc.Root()
+		el := etree.NewElement("samlp:Extensions")
+		root.InsertChildAt(root.SelectElement("Status").Index(), el)
+		for range 40 {
+			el = el.CreateElement("x")
+		}
+	},
+	"not a Response": func(doc *etree.Document) {
+		doc.SetRoot(signedAssertion(doc).Copy())
+	},
+}
+
 func TestFinishRefusesMalformedDocuments(t *testing.T) {
-	cases := map[string]func(doc *etree.Document){
-		"two assertions": func(doc *etree.Document) {
-			a := signedAssertion(doc).Copy()
-			a.CreateAttr("ID", "_second")
-			doc.Root().AddChild(a)
-		},
-		"assertion outside the response's children": func(doc *etree.Document) {
-			root := doc.Root()
-			a := signedAssertion(doc)
-			root.RemoveChild(a)
-			ext := etree.NewElement("samlp:Extensions")
-			ext.AddChild(a)
-			root.InsertChildAt(root.SelectElement("Status").Index(), ext)
-		},
-		"comment in NameID": func(doc *etree.Document) {
-			// "user-1" verifies, and a truncating reader would see "user".
-			n := signedAssertion(doc).FindElement("./Subject/NameID")
-			n.SetText("user")
-			n.CreateComment("x")
-			n.CreateText("-1")
-		},
-		"processing instruction": func(doc *etree.Document) {
-			signedAssertion(doc).CreateProcInst("evil", "x")
-		},
-		"signature naming another element": func(doc *etree.Document) {
-			ref := signedAssertion(doc).FindElement("./Signature/SignedInfo/Reference")
-			ref.CreateAttr("URI", "#"+doc.Root().SelectAttrValue("ID", ""))
-		},
-		"duplicate ID": func(doc *etree.Document) {
-			doc.Root().CreateAttr("ID", signedAssertion(doc).SelectAttrValue("ID", ""))
-		},
-		"PKCS#1 v1.5 encrypted assertion": func(doc *etree.Document) {
-			root := doc.Root()
-			a := signedAssertion(doc)
-			enc := etree.NewElement("saml:EncryptedAssertion")
-			data := enc.CreateElement("xenc:EncryptedData")
-			data.CreateAttr("xmlns:xenc", "http://www.w3.org/2001/04/xmlenc#")
-			data.CreateElement("xenc:EncryptionMethod").CreateAttr("Algorithm", "http://www.w3.org/2001/04/xmlenc#rsa-1_5")
-			root.InsertChildAt(a.Index(), enc)
-			root.RemoveChild(a)
-		},
-		"not a Response": func(doc *etree.Document) {
-			doc.SetRoot(signedAssertion(doc).Copy())
-		},
-	}
-	for name, edit := range cases {
+	for name, edit := range malformed {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			s := h.start()

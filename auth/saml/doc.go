@@ -6,10 +6,10 @@
 // AuthnRequest signed by the service provider's key (HTTP-Redirect
 // binding), keeps the request under a random RelayState in a
 // [RequestStore] and binds it to the browser with a cookie. [Flow.Finish]
-// verifies what the provider posts to the ACS: the request is taken once,
-// the browser must hold its cookie, and the answer must carry exactly one
-// assertion, signed itself, that passes every check below; its ID is kept
-// in a [ReplayCache] while it is valid.
+// verifies what the provider posts to the ACS: the browser must hold the
+// request's cookie before the request is taken once, and the answer must
+// carry exactly one assertion, signed itself, that passes every check
+// below; its ID is kept in a [ReplayCache] while it is valid.
 //
 // Signatures are checked by github.com/russellhaering/gosaml2 and
 // goxmldsig. Before they run, the kit refuses every document shape that

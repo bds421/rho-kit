@@ -66,3 +66,17 @@ func TestStoreRemembersOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, first)
 }
+
+func TestStoreGetLeavesTheRequest(t *testing.T) {
+	s, ctx := newStore(t), context.Background()
+	require.NoError(t, s.Put(ctx, "relay", saml.Request{ID: "_id"}, time.Minute))
+	for range 2 {
+		r, err := s.Get(ctx, "relay")
+		require.NoError(t, err)
+		assert.Equal(t, "_id", r.ID)
+	}
+	_, err := s.Take(ctx, "relay")
+	require.NoError(t, err)
+	_, err = s.Get(ctx, "relay")
+	assert.ErrorIs(t, err, saml.ErrRequestNotFound)
+}

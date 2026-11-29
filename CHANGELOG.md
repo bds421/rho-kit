@@ -8,18 +8,22 @@
   sessions, beside `auth/oauth2.Flow`, on gosaml2 0.12.0 and goxmldsig
   1.6.1. `Flow.Start` signs an AuthnRequest (RSA-SHA256, HTTP-Redirect),
   stores it under a RelayState and binds it to the browser with a cookie;
-  `Flow.Finish` takes the request once and accepts exactly one signed
-  assertion after refusing XSW 1 to 8, comments, SHA-1 and encrypted
-  content, and checks Destination, Recipient, Audience, InResponseTo,
-  bearer, validity with skew, IssueInstant age, NameID format and replay.
+  `Flow.Finish` checks the binding before it takes the request once, and
+  accepts exactly one signed assertion after refusing XSW 1 to 8, stray
+  or nested signatures, other transforms, comments, prefixed IDs, SHA-1,
+  HMAC and encrypted content. It checks Destination, Recipient, Audience,
+  InResponseTo, bearer, validity with skew, IssueInstant age, NameID
+  format and replay; keys under RSA 2048 or P-256 are refused, and the
+  provider's certificates are tried one at a time for rotations.
   `Metadata`, `ParseIdPMetadata`; `auth/saml/cache` stores on
   `data/cache`; `auth/saml/samltest` is a local identity provider.
 
 ### data/cache
 
 - **feat: `Taker`, a read-once `Take`.** `MemoryCache.Take` returns and
-  removes a key under its lock; `rediscache.Cache.Take` uses GETDEL. Of
-  callers taking one key at once, exactly one gets its value.
+  removes a key under its lock; `rediscache.Cache.Take` uses GETDEL (Redis
+  6.2 or later; a server error is returned, not a miss). Of callers taking
+  one key at once, exactly one gets its value.
 
 ## v2.62.1 — 2026-11-29
 

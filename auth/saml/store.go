@@ -27,9 +27,12 @@ type Request struct {
 
 // RequestStore keeps the requests in flight. Implementations MUST be safe
 // for concurrent use and, across the processes that share them, Take MUST
-// return a request at most once (the cache package takes it with GETDEL on Redis).
+// return a request at most once; Get reads it without taking it, so an
+// answer from the wrong browser leaves the sign-in intact (the cache package takes it with GETDEL on Redis).
 type RequestStore interface {
 	Put(ctx context.Context, relayState string, r Request, ttl time.Duration) error
+	// Get returns the request, or ErrRequestNotFound.
+	Get(ctx context.Context, relayState string) (Request, error)
 	// Take returns and removes the request, or ErrRequestNotFound.
 	Take(ctx context.Context, relayState string) (Request, error)
 }
