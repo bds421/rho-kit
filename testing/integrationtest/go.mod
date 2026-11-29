@@ -20,6 +20,7 @@ require (
 	github.com/bds421/rho-kit/data/saga/pgstore/v2 v2.63.0
 	github.com/bds421/rho-kit/data/stream/redisstream/v2 v2.63.0
 	github.com/bds421/rho-kit/data/v2 v2.63.0
+	github.com/bds421/rho-kit/httpx/v2 v2.63.0
 	github.com/bds421/rho-kit/httpx/websocket/v2 v2.63.0
 	github.com/bds421/rho-kit/infra/leaderelection/k8slease/v2 v2.63.0
 	github.com/bds421/rho-kit/infra/leaderelection/pgadvisory/v2 v2.63.0
@@ -106,6 +107,7 @@ require (
 	github.com/go-redsync/redsync/v4 v4.18.1 // indirect
 	github.com/google/gnostic-models v0.7.1 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
+	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
@@ -152,6 +154,7 @@ require (
 	github.com/sethvargo/go-retry v0.5.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.10 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
+	github.com/sony/gobreaker/v2 v2.4.0 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/redis v0.45.0 // indirect

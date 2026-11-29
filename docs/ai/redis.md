@@ -252,6 +252,11 @@ Lua script stores timestamps in microseconds because Redis Lua cannot precisely
 represent current Unix nanosecond timestamps; sub-microsecond rates are rounded
 up conservatively.
 
+The HTTP limiters count in it with `mwrl.WithShared(limiter)` (IP) or
+`mwrl.WithKeyedShared(limiter)` (keyed), and `app/ratelimit`'s `IP` and
+`Keyed` with `ratelimit.WithRedis()` after the `app/redis` module. While
+Redis fails, each instance counts in its own memory (`ratelimit.Fallback`).
+
 ## Distributed Lock
 
 ```go
@@ -281,6 +286,15 @@ err := locker.WithLock(ctx, "my-resource", func(ctx context.Context) error {
 - `WithLock` and `LockerWithValue` release through a timeout-bounded detached
   caller context, so unlock cleanup survives cancellation while preserving
   tenant, trace, logger, and other context values
+
+### Slots
+
+`redislock.NewSlots(conn.Client(), perKey)` bounds the holders of a key at
+once across instances (a person's model calls, say), the counterpart of
+`runtime/concurrency.KeyedSlots`. `TryAcquire(ctx, key)` returns
+`release, ok, err`; a held slot renews its lease (`WithSlotsLease`, default
+30s) until release, and the slot of a holder that died frees itself when
+the lease ends. Times come from Redis `TIME`.
 
 ## Prometheus Metrics
 

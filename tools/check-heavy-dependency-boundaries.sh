@@ -49,6 +49,7 @@ allowed_for_boundary_dep() {
     case "$dep" in
         github.com/redis/go-redis/v9|github.com/alicebob/miniredis/v2|github.com/bds421/rho-kit/infra/redis/v2|github.com/bds421/rho-kit/infra/redis/redistest/v2)
             case "$gomod" in
+                app/ratelimit/go.mod|\
                 app/redis/go.mod|\
 		auth/oauth2/redis/go.mod|\
                 data/budget/redis/go.mod|\

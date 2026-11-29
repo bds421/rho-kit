@@ -118,7 +118,7 @@ row you start from:
 | Bootstrap a service | `app` (Main, Builder, Infrastructure) | [bootstrap](docs/ai/bootstrap.md) |
 | Serve HTTP with middleware | `httpx`, `httpx/middleware/stack` | [http](docs/ai/http.md) |
 | Authenticate requests (JWT) | `httpx/middleware/auth`, `security/jwtutil` | [http](docs/ai/http.md) |
-| Rate-limit requests | `httpx/middleware/ratelimit` | [http](docs/ai/http.md) |
+| Rate-limit requests (one instance, or all through `WithShared` / `app/ratelimit.WithRedis`) | `httpx/middleware/ratelimit` | [http](docs/ai/http.md) |
 | Typed HTTP handlers (reduce boilerplate) | `httpx.JSON[Req,Resp](logger, func(ctx, *http.Request, Req) (Resp, error))`; siblings `JSONNoBody[Resp](logger, func(ctx, *http.Request) (Resp, error))`, `JSONStatus[Req,Resp](logger, func(ctx, *http.Request, Req) (int, Resp, error))`, `JSONNoBodyStatus[Resp](logger, func(ctx, *http.Request) (int, Resp, error))`, `NoContent(logger, func(ctx, *http.Request) error)`. Mux-bound wrappers: `httpx.Handle/HandleNoBody/HandleStatus/HandleNoBodyStatus`. | [http](docs/ai/http.md) |
 | Serve part of an OpenAPI contract per run (an extension marks the operations, e.g. `x-profile`) | `httpx/openapifilter` (`Filter{Extension, Keep}.Spec/Apply` drops the operations, empty paths, unused tags and components only they reached; `NewRoutes(spec, base)` as the oapi-codegen `BaseRouter` registers only kept operations, `Missing()` lists those no handler registered; `Unknown` holds a contract's marks to known values) | [httpx/openapifilter](httpx/openapifilter/doc.go) |
 | Idempotent HTTP requests | `httpx/middleware/idempotency` | [http](docs/ai/http.md) |
@@ -129,6 +129,7 @@ row you start from:
 | Distributed locking | `data/lock/redislock` | [redis](docs/ai/redis.md) |
 | Fan-out N tasks concurrently | `runtime/concurrency` (FanOut, FanOutSettled) | [utilities](docs/ai/utilities.md) |
 | Bound work at once in all and per key, waiting or refusing at once | `runtime/concurrency.KeyedSlots` (`Acquire(ctx, key)` waits, `TryAcquire(key)` returns `release, ok` without waiting) | [utilities](docs/ai/utilities.md) |
+| Bound work at once per key across instances (leases in Redis) | `data/lock/redislock.Slots` (`TryAcquire(ctx, key)` returns `release, ok, err`) | [redis](docs/ai/redis.md) |
 | Composable lifecycle | `runtime/lifecycle` (Runner, Component) | [utilities](docs/ai/utilities.md) |
 | Typed context keys | `core/contextutil` | [utilities](docs/ai/utilities.md) |
 | Struct-tag config loading | `core/config` | [bootstrap](docs/ai/bootstrap.md) |

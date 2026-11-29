@@ -61,6 +61,8 @@ type Limiter struct {
 	degradation    DegradationHandler
 	metrics        *Metrics
 	name           string
+	// shared, when set, decides instead of the shards ([WithShared]).
+	shared limiter.Limiter
 
 	life lifecycleState
 }
@@ -208,7 +210,7 @@ var _ limiter.Limiter = (*Limiter)(nil)
 // middleware resolves the IP with [Limiter.ClientIP] first. An empty IP
 // fails with [limiter.ErrInvalidKey], an uninitialized limiter with
 // [limiter.ErrInvalidLimiter].
-func (rl *Limiter) Allow(_ context.Context, ip string) (bool, time.Duration, error) {
+func (rl *Limiter) Allow(ctx context.Context, ip string) (bool, time.Duration, error) {
 	if err := rl.ready(); err != nil {
 		rl.observeDecision(rateLimitOutcomeUnavailable)
 		return false, 0, err
@@ -217,10 +219,34 @@ func (rl *Limiter) Allow(_ context.Context, ip string) (bool, time.Duration, err
 		rl.observeDecision(rateLimitOutcomeInvalidClientIP)
 		return false, 0, limiter.ErrInvalidKey
 	}
-	return rl.allow(ip)
+	if rl.shared == nil {
+		return rl.allow(ip)
+	}
+	allowed, retryAfter, err := rl.shared.Allow(ctx, ip)
+	switch {
+	case err != nil:
+		rl.observeDecision(rateLimitOutcomeUnavailable)
+		return false, 0, err
+	case allowed:
+		rl.observeDecision(rateLimitOutcomeAllowed)
+	default:
+		rl.observeDecision(rateLimitOutcomeLimited)
+	}
+	return allowed, retryAfter, nil
 }
 
 func (rl *Limiter) allow(ip string) (bool, time.Duration, error) {
+	allowed, retryAfter := rl.count(ip)
+	if allowed {
+		rl.observeDecision(rateLimitOutcomeAllowed)
+	} else {
+		rl.observeDecision(rateLimitOutcomeLimited)
+	}
+	return allowed, retryAfter, nil
+}
+
+// count takes one request of ip in this instance's memory.
+func (rl *Limiter) count(ip string) (bool, time.Duration) {
 	s := rl.getShard(ip)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,24 +261,20 @@ func (rl *Limiter) allow(ip string) (bool, time.Duration, error) {
 		if elapsed >= rl.window {
 			v.count = 1
 			v.windowAt = now
-			rl.observeDecision(rateLimitOutcomeAllowed)
-			return true, 0, nil
+			return true, 0
 		}
 		v.count++
 		if v.count <= rl.limit {
-			rl.observeDecision(rateLimitOutcomeAllowed)
-			return true, 0, nil
+			return true, 0
 		}
 		remaining := max(rl.window-elapsed, 0)
-		rl.observeDecision(rateLimitOutcomeLimited)
-		return false, remaining, nil
+		return false, remaining
 	}
 
 	if s.visitors.Add(ip, &visitor{count: 1, windowAt: now}) {
 		rl.observeLRUEviction()
 	}
-	rl.observeDecision(rateLimitOutcomeAllowed)
-	return true, 0, nil
+	return true, 0
 }
 
 func (rl *Limiter) observeLRUEviction() {

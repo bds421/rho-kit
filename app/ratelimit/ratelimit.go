@@ -22,15 +22,22 @@
 // The kit insists on an explicit choice: register [IP], or call
 // [app.Builder.WithoutRateLimit] to acknowledge the un-throttled
 // posture. Builder.Validate rejects any third option.
+//
+// Both count in memory per instance; [WithRedis] makes them count in the
+// Redis of app/redis, so a limit holds for every replica of the service.
 package ratelimit
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
 
+	appredis "github.com/bds421/rho-kit/app/redis/v2"
 	"github.com/bds421/rho-kit/app/v2"
+	redisrl "github.com/bds421/rho-kit/data/ratelimit/redis/v2"
+	limiter "github.com/bds421/rho-kit/data/v2/ratelimit"
 	mwrl "github.com/bds421/rho-kit/httpx/v2/middleware/ratelimit"
 	"github.com/bds421/rho-kit/observability/v2/health"
 	"github.com/bds421/rho-kit/observability/v2/promutil"
@@ -56,8 +63,14 @@ const (
 	ModuleNameKeyedPrefix = "ratelimit-keyed-"
 )
 
-// Option configures an [IP] module before Builder.Run executes it.
-type Option func(*ipModule)
+// Option configures an [IP] or [Keyed] module before Builder.Run executes it.
+type Option func(*settings)
+
+// settings are what the options set, for either kind of module.
+type settings struct {
+	trustedProxies []string
+	redis          bool
+}
 
 // WithTrustedProxies forwards CIDRs to the underlying IP limiter so
 // X-Forwarded-For / X-Real-IP from those proxies are used for bucketing.
@@ -71,8 +84,8 @@ func WithTrustedProxies(cidrs []string) Option {
 	// rather than deep inside Init.
 	_ = mwrl.WithTrustedProxies(cidrs)
 	cloned := append([]string(nil), cidrs...)
-	return func(m *ipModule) {
-		m.trustedProxies = cloned
+	return func(s *settings) {
+		s.trustedProxies = cloned
 	}
 }
 
@@ -98,15 +111,15 @@ func IP(requests int, window time.Duration, opts ...Option) app.Module {
 		if opt == nil {
 			panic("app/ratelimit: IP option must not be nil")
 		}
-		opt(m)
+		opt(&m.settings)
 	}
 	return m
 }
 
 type ipModule struct {
-	requests       int
-	window         time.Duration
-	trustedProxies []string
+	requests int
+	window   time.Duration
+	settings
 
 	limiter *mwrl.Limiter
 	// Cached so PublicMiddleware returns a stable function value across
@@ -127,6 +140,13 @@ func (m *ipModule) Init(_ context.Context, mc app.ModuleContext) error {
 	}
 	if len(m.trustedProxies) > 0 {
 		opts = append(opts, mwrl.WithTrustedProxies(m.trustedProxies))
+	}
+	if m.redis {
+		shared, err := sharedLimiter(mc, "ip", m.requests, m.window)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, mwrl.WithShared(shared))
 	}
 	m.limiter = mwrl.NewLimiter(m.requests, m.window, opts...)
 	m.publicMW = mwrl.Middleware(m.limiter)
@@ -166,7 +186,7 @@ func (m *ipModule) PublicMiddleware() []app.PhasedMiddleware {
 //
 // Panics if name is empty or non-metric-safe, or requests <= 0
 // or window <= 0.
-func Keyed(name string, requests int, window time.Duration) app.Module {
+func Keyed(name string, requests int, window time.Duration, opts ...Option) app.Module {
 	if name == "" {
 		panic("app/ratelimit: Keyed requires a non-empty name")
 	}
@@ -179,13 +199,24 @@ func Keyed(name string, requests int, window time.Duration) app.Module {
 	if window <= 0 {
 		panic("app/ratelimit: Keyed requires a positive window")
 	}
-	return &keyedModule{name: name, requests: requests, window: window}
+	m := &keyedModule{name: name, requests: requests, window: window}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("app/ratelimit: Keyed option must not be nil")
+		}
+		opt(&m.settings)
+	}
+	if len(m.trustedProxies) > 0 {
+		panic("app/ratelimit: Keyed takes no trusted proxies; its caller picks the key")
+	}
+	return m
 }
 
 type keyedModule struct {
 	name     string
 	requests int
 	window   time.Duration
+	settings
 
 	limiter *mwrl.KeyedLimiter
 }
@@ -199,10 +230,15 @@ func (m *keyedModule) Stop(_ context.Context) error           { return nil }
 
 func (m *keyedModule) Init(_ context.Context, mc app.ModuleContext) error {
 	metrics := mwrl.NewMetrics()
-	m.limiter = mwrl.NewKeyedLimiter(m.requests, m.window,
-		mwrl.WithKeyedMetrics(metrics),
-		mwrl.WithKeyedLimiterName(m.name),
-	)
+	opts := []mwrl.KeyedOption{mwrl.WithKeyedMetrics(metrics), mwrl.WithKeyedLimiterName(m.name)}
+	if m.redis {
+		shared, err := sharedLimiter(mc, "keyed:"+m.name, m.requests, m.window)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, mwrl.WithKeyedShared(shared))
+	}
+	m.limiter = mwrl.NewKeyedLimiter(m.requests, m.window, opts...)
 	mc.Runner.Add("keyed-limiter-"+m.name, m.limiter)
 	return nil
 }
@@ -275,4 +311,23 @@ func KeyedLimiter(infra app.Infrastructure, name string) *mwrl.KeyedLimiter {
 		return nil
 	}
 	return reg.get(name)
+}
+
+// WithRedis makes the limiter count in the Redis of the app/redis module,
+// which every instance of the service shares, so the limit holds for the
+// service and not per instance (data/ratelimit/redis, GCRA). While Redis
+// fails each instance counts in its own memory. Register the app/redis
+// module before the limiter; Init fails otherwise. Each limiter keeps its
+// own keys (ratelimit:ip: and ratelimit:keyed:<name>:).
+func WithRedis() Option {
+	return func(s *settings) { s.redis = true }
+}
+
+// sharedLimiter is the Redis limiter of the limiter named name.
+func sharedLimiter(mc app.ModuleContext, name string, requests int, window time.Duration) (limiter.Limiter, error) {
+	p, _ := mc.LookupModule(appredis.ModuleName).(appredis.ConnectionProvider)
+	if p == nil || p.Connection() == nil {
+		return nil, errors.New("app/ratelimit: WithRedis requires the redis module registered before the limiter")
+	}
+	return redisrl.New(p.Connection().Client(), window, requests, redisrl.WithKeyPrefix("ratelimit:"+name)), nil
 }

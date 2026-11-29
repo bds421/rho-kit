@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.64.0 — 2026-11-29
+
+Every workspace module is released at v2.64.0 (`release/v2.64.0`). No breaking changes.
+
+### httpx/middleware/ratelimit, app/ratelimit, app/redis
+
+- **feat: limits shared by every instance.** `WithShared(limiter)` and
+  `WithKeyedShared(limiter)` make `Limiter` and `KeyedLimiter` count in a
+  shared limiter (`data/ratelimit/redis`), so a limit holds for a service
+  and not per replica; while it fails, each instance counts in its own
+  memory (`ratelimit.Fallback`). `KeyedLimiter.AllowN` returns
+  `ErrSharedCount` on such a limiter. `app/ratelimit.WithRedis()` does it
+  for `IP` and `Keyed` (which now takes options) on the Redis of
+  `app/redis`, registered first; `app/redis.ConnectionProvider` gives
+  other modules' Init the connection.
+
+### data/lock/redislock
+
+- **feat: `Slots`, keyed slots across instances.** `NewSlots(client,
+  perKey)` bounds the holders of a key at once on one Redis; a held slot
+  renews its lease (`WithSlotsLease`, 30s) until release, a dead holder
+  frees its slot when the lease ends, and times come from Redis.
+
 ## v2.63.0 — 2026-11-29
 
 Every workspace module is released at v2.63.0 (`release/v2.63.0`). No breaking changes.

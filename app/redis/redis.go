@@ -265,3 +265,13 @@ func Connection(infra app.Infrastructure) *kitredis.Connection {
 	conn, _ := v.(*kitredis.Connection)
 	return conn
 }
+
+// ConnectionProvider is the Redis module as another module's Init reads
+// it: the connection, nil until the module's Init ran (register it first).
+// app/ratelimit's WithRedis counts in it.
+type ConnectionProvider interface {
+	Connection() *kitredis.Connection
+}
+
+// Connection implements [ConnectionProvider].
+func (m *redisModule) Connection() *kitredis.Connection { return m.conn }

@@ -49,6 +49,8 @@ type KeyedLimiter struct {
 	metrics     *Metrics
 	name        string
 	maxPerShard int
+	// shared, when set, decides instead of the shards ([WithKeyedShared]).
+	shared limiter.Limiter
 
 	life lifecycleState
 }
@@ -179,8 +181,16 @@ var ErrInvalidCount = errors.New("ratelimit: count outside 1 to the limit")
 // request counts against the window too. An invalid key fails with
 // [limiter.ErrInvalidKey] and is not stored; an uninitialized limiter
 // fails with [limiter.ErrInvalidLimiter].
-func (rl *KeyedLimiter) Allow(_ context.Context, key string) (allowed bool, retryAfter time.Duration, err error) {
-	return rl.take(key, 1, true)
+func (rl *KeyedLimiter) Allow(ctx context.Context, key string) (allowed bool, retryAfter time.Duration, err error) {
+	if rl.ready() != nil || rl.shared == nil {
+		return rl.take(key, 1, true)
+	}
+	if err := limiter.ValidateKey(key); err != nil {
+		rl.observeDecision(rateLimitOutcomeInvalidKey)
+		return false, 0, err
+	}
+	allowed, retryAfter, err = rl.shared.Allow(ctx, key)
+	return rl.observed(allowed, retryAfter, err)
 }
 
 // AllowN takes n requests of the key at once: allowed when all of them
@@ -188,6 +198,9 @@ func (rl *KeyedLimiter) Allow(_ context.Context, key string) (allowed bool, retr
 // counted, unlike a refused [KeyedLimiter.Allow]. n must be between 1
 // and the limit ([ErrInvalidCount]).
 func (rl *KeyedLimiter) AllowN(_ context.Context, key string, n int) (allowed bool, retryAfter time.Duration, err error) {
+	if rl != nil && rl.shared != nil {
+		return false, 0, ErrSharedCount
+	}
 	if err := rl.ready(); err == nil && (n < 1 || n > rl.limit) {
 		return false, 0, ErrInvalidCount
 	}
@@ -205,6 +218,27 @@ func (rl *KeyedLimiter) take(key string, n int, spend bool) (allowed bool, retry
 		rl.observeDecision(rateLimitOutcomeInvalidKey)
 		return false, 0, err
 	}
+	allowed, retryAfter = rl.count(key, n, spend)
+	return rl.observed(allowed, retryAfter, nil)
+}
+
+// observed records a decision in the metrics and returns it.
+func (rl *KeyedLimiter) observed(allowed bool, retryAfter time.Duration, err error) (bool, time.Duration, error) {
+	switch {
+	case err != nil:
+		rl.observeDecision(rateLimitOutcomeUnavailable)
+		return false, 0, err
+	case allowed:
+		rl.observeDecision(rateLimitOutcomeAllowed)
+	default:
+		rl.observeDecision(rateLimitOutcomeLimited)
+		rl.observeRetryAfter(float64(retryAfterSeconds(retryAfter)))
+	}
+	return allowed, retryAfter, nil
+}
+
+// count takes n requests of a valid key in this instance's memory.
+func (rl *KeyedLimiter) count(key string, n int, spend bool) (bool, time.Duration) {
 	now := rl.now()
 	s := rl.getShard(key)
 	s.mu.Lock()
@@ -215,8 +249,7 @@ func (rl *KeyedLimiter) take(key string, n int, spend bool) (allowed bool, retry
 		if s.entries.Add(key, &keyedRateLimitEntry{count: n, windowEnd: now.Add(rl.window)}) {
 			rl.observeLRUEviction()
 		}
-		rl.observeDecision(rateLimitOutcomeAllowed)
-		return true, 0, nil
+		return true, 0
 	}
 	// Mutating *keyedRateLimitEntry through the cached pointer is safe:
 	// the shard mutex serialises all access. Get() already marked it recently used.
@@ -228,21 +261,16 @@ func (rl *KeyedLimiter) take(key string, n int, spend bool) (allowed bool, retry
 	if !now.Before(entry.windowEnd) {
 		entry.count = n
 		entry.windowEnd = now.Add(rl.window)
-		rl.observeDecision(rateLimitOutcomeAllowed)
-		return true, 0, nil
+		return true, 0
 	}
 	if entry.count+n <= rl.limit {
 		entry.count += n
-		rl.observeDecision(rateLimitOutcomeAllowed)
-		return true, 0, nil
+		return true, 0
 	}
 	if spend {
 		entry.count += n
 	}
-	retryAfter = entry.windowEnd.Sub(now)
-	rl.observeDecision(rateLimitOutcomeLimited)
-	rl.observeRetryAfter(float64(retryAfterSeconds(retryAfter)))
-	return false, retryAfter, nil
+	return false, entry.windowEnd.Sub(now)
 }
 
 func (rl *KeyedLimiter) observeLRUEviction() {
