@@ -1,6 +1,8 @@
 # Changelog
 
-## v2.63.0 — unreleased
+## v2.63.0 — 2026-11-29
+
+Every workspace module is released at v2.63.0 (`release/v2.63.0`). No breaking changes.
 
 ### auth/saml (new module)
 
