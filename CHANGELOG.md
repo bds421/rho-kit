@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.63.0 — unreleased
+
+### auth/saml (new module)
+
+- **feat: SAML 2.0 service provider** for applications that keep their own
+  sessions, beside `auth/oauth2.Flow`, on gosaml2 0.12.0 and goxmldsig
+  1.6.1. `Flow.Start` signs an AuthnRequest (RSA-SHA256, HTTP-Redirect),
+  stores it under a RelayState and binds it to the browser with a cookie;
+  `Flow.Finish` takes the request once and accepts exactly one signed
+  assertion after refusing XSW 1 to 8, comments, SHA-1 and encrypted
+  content, and checks Destination, Recipient, Audience, InResponseTo,
+  bearer, validity with skew, IssueInstant age, NameID format and replay.
+  `Metadata`, `ParseIdPMetadata`; `auth/saml/cache` stores on
+  `data/cache`; `auth/saml/samltest` is a local identity provider.
+
+### data/cache
+
+- **feat: `Taker`, a read-once `Take`.** `MemoryCache.Take` returns and
+  removes a key under its lock; `rediscache.Cache.Take` uses GETDEL. Of
+  callers taking one key at once, exactly one gets its value.
+
 ## v2.62.1 — 2026-11-29
 
 Every workspace module is released at v2.62.1 (`release/v2.62.1`). No breaking changes.

@@ -1,0 +1,247 @@
+package saml
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// Defaults of a Flow (WithLimits, WithRequestTTL).
+const (
+	DefaultRequestTTL = 10 * time.Minute
+	DefaultSkew       = 2 * time.Minute
+	DefaultMaxAge     = 5 * time.Minute
+	// DefaultMaxBodyBytes bounds the posted answer.
+	DefaultMaxBodyBytes = 256 << 10
+	cookiePrefix        = "__Host-saml_"
+)
+
+// Errors of Finish beside ErrInvalidResponse and ErrRequestNotFound.
+var (
+	// ErrIdPInitiated names an answer to no request of this service
+	// provider: one the identity provider sent unasked (no RelayState).
+	ErrIdPInitiated = errors.New("saml: unsolicited response")
+	// ErrBindingMismatch names an answer that comes back to another browser
+	// than the one that started the sign-in (login CSRF).
+	ErrBindingMismatch = errors.New("saml: the browser did not start this sign-in")
+	// ErrWrongProvider names an answer posted to another provider's ACS, or
+	// one whose configuration now names another identity provider.
+	ErrWrongProvider = errors.New("saml: the answer is not this provider's")
+	// ErrReplay names an assertion used before.
+	ErrReplay = errors.New("saml: assertion replayed")
+)
+
+// Flow runs the service provider's side of a SAML 2.0 sign-in for an
+// application that keeps its own sessions: Start sends the browser to the
+// identity provider with a signed AuthnRequest, Finish verifies what the
+// provider posts back. It keeps no session.
+type Flow struct {
+	requests     RequestStore
+	replays      ReplayCache
+	now          func() time.Time
+	ttl          time.Duration
+	limits       limits
+	maxBodyBytes int64
+}
+
+// FlowOption changes a Flow.
+type FlowOption func(*Flow)
+
+// WithClock sets the Flow's clock (tests).
+func WithClock(now func() time.Time) FlowOption { return func(f *Flow) { f.now = now } }
+
+// WithRequestTTL sets how long a request waits for its answer.
+func WithRequestTTL(ttl time.Duration) FlowOption { return func(f *Flow) { f.ttl = ttl } }
+
+// WithLimits sets the clock skew allowed either way and the age an
+// IssueInstant may have.
+func WithLimits(skew, maxAge time.Duration) FlowOption {
+	return func(f *Flow) { f.limits = limits{skew: skew, maxAge: maxAge} }
+}
+
+// WithMaxBodyBytes bounds the posted answer's body.
+func WithMaxBodyBytes(n int64) FlowOption { return func(f *Flow) { f.maxBodyBytes = n } }
+
+// NewFlow returns a Flow keeping requests in requests and used assertion
+// IDs in replays. Nil stores or non-positive limits panic (fail fast).
+func NewFlow(requests RequestStore, replays ReplayCache, opts ...FlowOption) *Flow {
+	if requests == nil || replays == nil {
+		panic("saml: NewFlow needs a request store and a replay cache")
+	}
+	f := &Flow{
+		requests: requests, replays: replays, now: time.Now, ttl: DefaultRequestTTL,
+		limits: limits{skew: DefaultSkew, maxAge: DefaultMaxAge}, maxBodyBytes: DefaultMaxBodyBytes,
+	}
+	for _, opt := range opts {
+		opt(f)
+	}
+	if f.ttl <= 0 || f.limits.skew < 0 || f.limits.maxAge <= 0 || f.maxBodyBytes <= 0 {
+		panic("saml: NewFlow limits must be positive")
+	}
+	return f
+}
+
+// StartRequest is what a sign-in starts with.
+type StartRequest struct {
+	Config Config
+	// Key names Config, so Finish resolves it again.
+	Key string
+	// Data is the caller's value, returned by Finish.
+	Data string
+	// RedirectTo is where the caller sends the browser afterwards.
+	RedirectTo string
+}
+
+// Start stores the request, sets the browser binding cookie on w and
+// returns the identity provider's URL with the signed AuthnRequest
+// (HTTP-Redirect binding).
+func (f *Flow) Start(w http.ResponseWriter, r *http.Request, req StartRequest) (string, error) {
+	if err := req.Config.validate(); err != nil {
+		return "", err
+	}
+	if req.Key == "" {
+		return "", fmt.Errorf("%w: a key is required", ErrInvalidConfig)
+	}
+	now := f.now()
+	sp, err := req.Config.serviceProvider(func() time.Time { return now })
+	if err != nil {
+		return "", err
+	}
+	doc, err := sp.BuildAuthRequestDocumentNoSig()
+	if err != nil {
+		return "", fmt.Errorf("saml: build the request: %w", err)
+	}
+	relayState, binding := rand.Text(), rand.Text()
+	stored := Request{
+		ID: doc.Root().SelectAttrValue("ID", ""), Key: req.Key, IdPEntityID: req.Config.IdPEntityID,
+		Data: req.Data, RedirectTo: req.RedirectTo, Binding: hash(binding), CreatedAt: now,
+	}
+	target, err := sp.BuildAuthURLRedirect(relayState, doc)
+	if err != nil {
+		return "", fmt.Errorf("saml: sign the request: %w", err)
+	}
+	if err := f.requests.Put(r.Context(), relayState, stored, f.ttl); err != nil {
+		return "", fmt.Errorf("saml: store the request: %w", err)
+	}
+	http.SetCookie(w, f.cookie(relayState, binding, f.ttl))
+	return target, nil
+}
+
+// Result is a verified sign-in.
+type Result struct {
+	Key, Data, RedirectTo string
+	// Issuer is the identity provider's entity ID.
+	Issuer string
+	// NameID is the subject as the provider names it, in NameIDFormat.
+	NameID, NameIDFormat string
+	SessionIndex         string
+	// Attributes are the assertion's attributes by Name; FriendlyNames
+	// are keys too when the provider sends them.
+	Attributes map[string][]string
+	// AssertionID and NotOnOrAfter are the assertion's; it is recorded as
+	// used until NotOnOrAfter.
+	AssertionID  string
+	NotOnOrAfter time.Time
+}
+
+// Finish verifies the answer posted to the ACS: the request it names is
+// taken once, the browser must hold its binding cookie, the ACS path must
+// be the configuration's, and the assertion must pass every check and not
+// have been used before. resolve finds the configuration by the request's
+// key; a configuration removed since the start is refused by it.
+func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve func(ctx context.Context, key string) (Config, error)) (Result, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, f.maxBodyBytes)
+	if err := r.ParseForm(); err != nil {
+		return Result{}, invalid("the form does not parse")
+	}
+	relayState, encoded := r.PostForm.Get("RelayState"), r.PostForm.Get("SAMLResponse")
+	if relayState == "" {
+		return Result{}, ErrIdPInitiated
+	}
+	stored, err := f.requests.Take(r.Context(), relayState)
+	if err != nil {
+		return Result{}, err
+	}
+	http.SetCookie(w, f.cookie(relayState, "", -1))
+	if !f.bound(r, relayState, stored) {
+		return Result{}, ErrBindingMismatch
+	}
+	cfg, err := resolve(r.Context(), stored.Key)
+	if err != nil {
+		return Result{}, err
+	}
+	if cfg.IdPEntityID != stored.IdPEntityID || !samePath(cfg.ACSURL, r.URL.Path) {
+		return Result{}, ErrWrongProvider
+	}
+	if err := cfg.validate(); err != nil {
+		return Result{}, err
+	}
+	now := f.now()
+	v, err := verify(cfg, encoded, stored.ID, now, f.limits)
+	if err != nil {
+		return Result{}, err
+	}
+	first, err := f.replays.Remember(r.Context(), "saml:"+cfg.IdPEntityID+":"+v.assertion.ID, v.until.Sub(now))
+	if err != nil {
+		return Result{}, fmt.Errorf("saml: record the assertion: %w", err)
+	}
+	if !first {
+		return Result{}, ErrReplay
+	}
+	return resultOf(stored, cfg, v), nil
+}
+
+// cookie is the browser binding. SameSite is None: the identity provider
+// posts back cross-site, and a Lax or Strict cookie does not come along on
+// a cross-site POST. The binding value, not SameSite, refuses login CSRF.
+func (f *Flow) cookie(relayState, binding string, ttl time.Duration) *http.Cookie {
+	return &http.Cookie{ //nolint:gosec // G124: SameSite=None is required for the cross-site POST; the cookie is __Host-, Secure and HttpOnly.
+		Name: cookiePrefix + hash(relayState)[:16], Value: binding, Path: "/",
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode, MaxAge: int(ttl.Seconds()),
+	}
+}
+
+func (f *Flow) bound(r *http.Request, relayState string, stored Request) bool {
+	c, err := r.Cookie(cookiePrefix + hash(relayState)[:16])
+	return err == nil && subtle.ConstantTimeCompare([]byte(hash(c.Value)), []byte(stored.Binding)) == 1
+}
+
+func hash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func samePath(acs, path string) bool {
+	u, err := url.Parse(acs)
+	return err == nil && u.Path == path
+}
+
+func resultOf(stored Request, cfg Config, v verified) Result {
+	a := v.assertion
+	res := Result{
+		Key: stored.Key, Data: stored.Data, RedirectTo: stored.RedirectTo, Issuer: cfg.IdPEntityID,
+		NameID: a.Subject.NameID.Value, NameIDFormat: a.Subject.NameID.Format,
+		Attributes: map[string][]string{}, AssertionID: a.ID, NotOnOrAfter: v.until,
+	}
+	if a.AuthnStatement != nil {
+		res.SessionIndex = a.AuthnStatement.SessionIndex
+	}
+	if a.AttributeStatement != nil {
+		for _, attr := range a.AttributeStatement.Attributes {
+			for _, value := range attr.Values {
+				res.Attributes[attr.Name] = append(res.Attributes[attr.Name], value.Value)
+				if attr.FriendlyName != "" && attr.FriendlyName != attr.Name {
+					res.Attributes[attr.FriendlyName] = append(res.Attributes[attr.FriendlyName], value.Value)
+				}
+			}
+		}
+	}
+	return res
+}

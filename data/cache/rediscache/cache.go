@@ -19,7 +19,10 @@ import (
 )
 
 // Compile-time interface compliance check.
-var _ sharedcache.Cache = (*Cache)(nil)
+var (
+	_ sharedcache.Cache = (*Cache)(nil)
+	_ sharedcache.Taker = (*Cache)(nil)
+)
 
 // defaultMaxValueSize is the default maximum value size for cache entries (10 MiB).
 const defaultMaxValueSize = 10 << 20
@@ -593,6 +596,33 @@ func (rc *Cache) SetNX(ctx context.Context, key string, value []byte, ttl time.D
 		return false, redact.WrapError("redis cache setnx", err)
 	}
 	return ok, nil
+}
+
+// Take implements [sharedcache.Taker] with GETDEL, so of callers taking
+// key at once exactly one gets its value. A value over the configured
+// maximum size is removed and refused with ErrValueTooLarge.
+func (rc *Cache) Take(ctx context.Context, key string) (val []byte, err error) {
+	ctx, span := rc.startSpan(ctx, "cache.Take")
+	defer func() { recordResult(span, err); span.End() }()
+	if err := rc.ready(); err != nil {
+		return nil, err
+	}
+	if err := sharedcache.ValidateKey(key); err != nil {
+		return nil, err
+	}
+	val, err = rc.client.GetDel(ctx, rc.redisKey(key)).Bytes()
+	if errors.Is(err, goredis.Nil) || isServerCmdError(err) {
+		rc.metrics.misses.WithLabelValues(rc.name).Inc()
+		return nil, sharedcache.ErrCacheMiss
+	}
+	if err != nil {
+		return nil, redact.WrapError("redis cache take", err)
+	}
+	if rc.maxValueSize > 0 && len(val) > rc.maxValueSize {
+		return nil, fmt.Errorf("cache take: %w", sharedcache.ErrValueTooLarge)
+	}
+	rc.metrics.hits.WithLabelValues(rc.name).Inc()
+	return val, nil
 }
 
 func (rc *Cache) redisKey(key string) string {

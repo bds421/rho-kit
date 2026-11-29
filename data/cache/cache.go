@@ -199,6 +199,16 @@ type BulkCache interface {
 	SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error)
 }
 
+// Taker is a [Cache] that returns and removes a key in one step: of
+// callers taking the same key at once, exactly one gets its value, the
+// others [ErrCacheMiss]. Read-once tokens (a sign-in request waiting for
+// its answer) need it; a Get followed by a Delete would let two callers
+// read the same value. The Redis backend uses GETDEL; the in-memory one
+// takes under the key's lock.
+type Taker interface {
+	Take(ctx context.Context, key string) ([]byte, error)
+}
+
 // MGet returns a map of values for keys, falling back to per-key Get when
 // the backend does not implement [BulkCache]. Missing keys are silently
 // absent from the result.

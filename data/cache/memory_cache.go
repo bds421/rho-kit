@@ -734,3 +734,34 @@ func (mc *MemoryCache) readyClosed() error {
 	}
 	return nil
 }
+
+// Take implements [Taker]: it returns and removes key under the key's
+// lock, so of callers taking it at once exactly one gets its value.
+func (mc *MemoryCache) Take(ctx context.Context, key string) ([]byte, error) {
+	if err := mc.ready(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := ValidateKey(key); err != nil {
+		return nil, err
+	}
+	mc.opsMu.RLock()
+	defer mc.opsMu.RUnlock()
+	if err := mc.readyClosed(); err != nil {
+		return nil, err
+	}
+	sh := &mc.setNXShards[setNXShard(key)]
+	sh.Lock()
+	defer sh.Unlock()
+	mc.cache.Wait()
+	value, ok := mc.cache.Get(key)
+	if !ok {
+		return nil, ErrCacheMiss
+	}
+	mc.cache.Del(key)
+	mc.cache.Wait()
+	mc.nxClaims.Delete(key)
+	return append([]byte(nil), value...), nil
+}

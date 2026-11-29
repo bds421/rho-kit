@@ -29,6 +29,7 @@ use (
 	./app/tracing
 	./auth/oauth2
 	./auth/oauth2/redis
+	./auth/saml
 	./authz
 	./authz/openfga
 	./cmd/kit-basepin

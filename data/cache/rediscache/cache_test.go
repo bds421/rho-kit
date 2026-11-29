@@ -484,3 +484,16 @@ func TestMGetUncapped_NonStringReplyCountsMiss(t *testing.T) {
 	assert.Equal(t, float64(2), testutil.ToFloat64(rc.metrics.misses.WithLabelValues("test")),
 		"non-string reply and missing key must both count as misses")
 }
+
+func TestCacheTakeReturnsAKeyOnce(t *testing.T) {
+	rc, _ := newTestCacheWithRegistry(t)
+	ctx := context.Background()
+	require.NoError(t, rc.Set(ctx, "k", []byte("v"), time.Minute))
+	v, err := rc.Take(ctx, "k")
+	require.NoError(t, err)
+	assert.Equal(t, "v", string(v))
+	_, err = rc.Take(ctx, "k")
+	assert.ErrorIs(t, err, sharedcache.ErrCacheMiss)
+	_, err = rc.Get(ctx, "k")
+	assert.ErrorIs(t, err, sharedcache.ErrCacheMiss)
+}

@@ -82,6 +82,11 @@ google.golang.org/api
 # real client when the interface used option.ClientOption).
 github.com/googleapis/gax-go/v2
 
+# SAML 2.0 service provider: XML signature verification (auth/saml only).
+github.com/beevik/etree
+github.com/russellhaering/gosaml2
+github.com/russellhaering/goxmldsig
+
 # Observability.
 github.com/grafana/pyroscope-go
 github.com/prometheus/client_golang

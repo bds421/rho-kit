@@ -5,7 +5,7 @@ Packages: `crypto/encrypt`, `crypto/envelope`, `crypto/envelope/awskms`,
 `crypto/envelope/vaulttransit`, `crypto/signing`,
 `security/jwtutil`, `security/jwtutil/revocation`, `security/apikey`,
 `data/apikey/postgres`, `httpx/middleware/apikey`, `app/apikey`,
-`auth/oauth2`, `auth/oauth2/redis`, `security/identity`, `crypto/masking`,
+`auth/oauth2`, `auth/oauth2/redis`, `auth/saml`, `security/identity`, `crypto/masking`,
 `security/netutil`, `security/mtlsidentity`, `security/asvs`
 
 Snippet status: Go and JavaScript blocks in this recipe are illustrative
@@ -24,6 +24,7 @@ Buildable golden-path evidence lives in `cmd/kit-new` scaffold tests and
 | Sign service-to-service HTTP requests with replay protection | `httpx/sign` + `httpx/middleware/signedrequest` |
 | Verify JWTs from a JWKS endpoint | `security/jwtutil` |
 | Browser OIDC login across replicas | `auth/oauth2` + `auth/oauth2/redis` |
+| SAML 2.0 sign-in as the service provider | `auth/saml` + `auth/saml/cache` |
 | Act as the OAuth client of a third party (MCP server, meeting tool) and keep its tokens fresh | `auth/oauth2.Connector` (`Start`, `Finish`, `Fresh`) |
 | Project a verified identity for HTTP/gRPC/audit | `security/identity` |
 | Revoke JWTs after logout | `security/jwtutil/revocation` |
@@ -386,6 +387,51 @@ flow, _ := oauth2.NewFlow(redisStore.States(), oauth2.WithFlowHTTPClient(guarded
 url, err := flow.Start(w, r, oauth2.StartRequest{Config: cfg, Key: providerID})
 // callback:
 res, err := flow.Finish(w, r, func(ctx context.Context, key string) (oauth2.Config, error) { return load(ctx, key) })
+```
+
+## SAML 2.0 Service Provider
+
+`auth/saml.Flow` is the SAML counterpart of `oauth2.Flow` for applications
+that keep their own sessions. `Start` signs an AuthnRequest (RSA-SHA256,
+HTTP-Redirect) for a `Config` given per sign-in, keeps it under a random
+RelayState in a `RequestStore` for 10 minutes and sets a `__Host-` binding
+cookie (SameSite=None: the identity provider posts back cross-site).
+`Finish` reads the posted answer (at most 256 KiB), takes the request once,
+requires the cookie, the configuration's ACS path and identity provider,
+and verifies the answer:
+
+- Before signatures are checked, every shape that signature wrapping
+  (XSW 1 to 8) or comment truncation needs is refused: exactly one
+  Assertion in the whole document, a child of the Response, signed itself
+  by one Signature with one Reference to its ID; no comment, directive,
+  processing instruction, repeated ID or encrypted element; SHA-256 or
+  better only.
+- gosaml2 and goxmldsig then verify that assertion against the provider's
+  certificates. A signed Response does not make an unsigned assertion
+  acceptable.
+- On the verified data: Destination and Recipient are the ACS URL, the
+  Audience is the SP entity ID, both InResponseTo name the stored request,
+  the confirmation is bearer, NotBefore/NotOnOrAfter hold with 2 minutes
+  skew, both IssueInstants are at most 5 minutes old, and the NameID has
+  the configured format (persistent by default).
+- The assertion ID is recorded in the `ReplayCache` until NotOnOrAfter;
+  a second use fails with `ErrReplay`.
+
+An answer without RelayState (IdP-initiated) fails with `ErrIdPInitiated`.
+Encrypted assertions, single logout and the artifact binding are not
+supported. `auth/saml/cache.New(backend, prefix)` implements both stores on
+`data/cache` (`rediscache` takes requests with GETDEL and records replays
+with SET NX). `saml.Metadata` publishes the SP's metadata with the signing
+certificate only; `saml.ParseIdPMetadata` reads one provider's
+EntityDescriptor. Tests run against `auth/saml/samltest`, a local identity
+provider that also writes the malformed answers.
+
+```go
+store := samlcache.New(redisCache, "saml:")
+flow := saml.NewFlow(store, store)
+url, err := flow.Start(w, r, saml.StartRequest{Config: cfg, Key: providerID})
+// ACS:
+res, err := flow.Finish(w, r, func(ctx context.Context, key string) (saml.Config, error) { return load(ctx, key) })
 ```
 
 An application that calls a third party's API on a person's behalf (an MCP
