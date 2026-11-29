@@ -400,3 +400,28 @@ func signInSessionCookie(t *testing.T, mux *http.ServeMux) *http.Cookie {
 	require.NotNil(t, sessionCookie)
 	return sessionCookie
 }
+
+func TestTokenRefresh_RefusalIsAFinal4xx(t *testing.T) {
+	grace := oauth2.WithRefreshOutageGrace(10 * time.Minute)
+	for status, refused := range map[int]bool{
+		http.StatusBadRequest: true, http.StatusUnauthorized: true,
+		http.StatusRequestTimeout: false, http.StatusTooManyRequests: false,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f := newRefreshFixture(t, time.Now().Add(-time.Minute), func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			}, oauth2.WithTokenRefresh(time.Minute), grace)
+			_, err := f.session(t)
+			_, stored := f.sessions.Get(context.Background(), "s1")
+			if refused {
+				require.ErrorIs(t, err, oauth2.ErrSessionNotFound)
+				require.ErrorIs(t, stored, oauth2.ErrSessionNotFound, "a refusal ends the session")
+				return
+			}
+			require.NoError(t, err, "a transient answer inside the grace period keeps the session")
+			require.NoError(t, stored)
+		})
+	}
+}

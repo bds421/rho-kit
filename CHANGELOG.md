@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.62.1 — 2026-11-29
+
+Every workspace module is released at v2.62.1 (`release/v2.62.1`). No breaking changes.
+
+### auth/oauth2
+
+- **fix: 408 and 429 from the token endpoint are transient, not a
+  refusal.** Every answer below 500 counted as a refused refresh, so a
+  timeout or rate limit ended a `Client` session (even within
+  `WithRefreshOutageGrace`) and made `Connector.Fresh` return
+  `ErrGrantRefused`. A refusal is now a status that
+  `resilience/retry.RetryableStatus` does not name (400, 401 and the other
+  4xx); 408, 429, 5xx and transport failures keep the session within the
+  grace period and make `Fresh` return `ErrTokenRefresh`.
+
 ## v2.62.0 — 2026-11-28
 
 Every workspace module is released at v2.62.0 (`release/v2.62.0`). No breaking changes.
@@ -20,7 +35,8 @@ Every workspace module is released at v2.62.0 (`release/v2.62.0`). No breaking c
   inside the caller's `TokenStore.UpdateToken` lock and only while it is
   still due, keeps the old refresh token when the answer has none, and
   falls back to tokens another process stored meanwhile; errors
-  `ErrGrantRefused` (sign in again) and `ErrTokenRefresh` (transient).
+  `ErrGrantRefused` (sign in again) and `ErrTokenRefresh` (transient; 408
+  and 429 since v2.62.1).
 - `oauth2test.Issuer` issues refresh tokens and redeems them once
   (rotating; `OmitRefreshToken(true)` keeps them), and reports
   `Refreshes()` and the `Resource()` of the last token request.

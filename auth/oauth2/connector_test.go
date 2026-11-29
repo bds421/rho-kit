@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
@@ -326,4 +327,26 @@ func TestConnector_FreshRenewsWhenTheStoreAsks(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, current.AccessToken, fresh.AccessToken)
 	assert.Equal(t, 1, iss.Refreshes())
+}
+
+func TestConnector_FreshRefusalIsAFinal4xx(t *testing.T) {
+	for status, want := range map[int]error{
+		http.StatusBadRequest: oauth2.ErrGrantRefused, http.StatusUnauthorized: oauth2.ErrGrantRefused,
+		http.StatusRequestTimeout: oauth2.ErrTokenRefresh, http.StatusTooManyRequests: oauth2.ErrTokenRefresh,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			}))
+			t.Cleanup(endpoint.Close)
+			c, err := oauth2.NewConnector(oauth2.NewMemoryStateStore(), oauth2.WithConnectorHTTPClient(endpoint.Client()))
+			require.NoError(t, err)
+			p := oauth2.Provider{AuthURL: endpoint.URL, TokenURL: endpoint.URL, ClientID: "app", RedirectURL: flowCallback}
+			current := &xoauth2.Token{AccessToken: "a", RefreshToken: "r", Expiry: time.Now()}
+			_, err = c.Fresh(t.Context(), p, current, &tokenStore{token: current})
+			require.ErrorIs(t, err, want)
+		})
+	}
 }

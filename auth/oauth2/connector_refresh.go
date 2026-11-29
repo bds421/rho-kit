@@ -12,11 +12,11 @@ import (
 var (
 	// ErrGrantRefused is returned by [Connector.Fresh] when the token
 	// endpoint refused the refresh token (a 4xx answer such as
-	// invalid_grant): the person must sign in again.
+	// invalid_grant, other than 408 and 429): the person must sign in again.
 	ErrGrantRefused = errors.New("oauth2: the authorization server refused the refresh token")
 	// ErrTokenRefresh is returned by [Connector.Fresh] when the refresh did
-	// not complete (transport failure, 5xx, an answer without a bearer
-	// token): it may be tried again.
+	// not complete (transport failure, 408, 429, 5xx, an answer without a
+	// bearer token): it may be tried again.
 	ErrTokenRefresh = errors.New("oauth2: token refresh failed")
 )
 

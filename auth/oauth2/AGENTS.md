@@ -62,8 +62,9 @@ or UserInfo without re-discovering endpoints.
   `WithBackgroundRequest(ctx)` or the `X-Background-Request: 1` header
   (`WithBackgroundRequestHeader(name)`); they may refresh but never extend
   the idle window
-- `WithRefreshOutageGrace(d)`: transport/5xx refresh failures keep the
-  session up to `Expiry+d`; 4xx ends it immediately
+- `WithRefreshOutageGrace(d)`: transport, 408, 429 and 5xx refresh failures
+  keep the session up to `Expiry+d`; any other 4xx (a refusal) ends it
+  immediately
 - `RefreshLocker` (optional store interface,
   `TryLockRefresh(ctx, id, ttl) (release, acquired, err)`): cross-replica
   refresh serialization; waiting replicas re-read and reuse the other
@@ -144,7 +145,9 @@ or UserInfo without re-discovering endpoints.
   and only while the token stored under it is still due; an answer without
   a refresh token keeps the old one; a failed refresh returns tokens
   another process stored meanwhile (`TokenStore.Token`), else
-  `ErrGrantRefused` (4xx: sign in again) or `ErrTokenRefresh` (transient).
+  `ErrGrantRefused` (a 4xx other than 408 and 429: sign in again) or
+  `ErrTokenRefresh` (transport, 408, 429, 5xx: transient). Both paths
+  classify the status with `resilience/retry.RetryableStatus`.
   `WithConnectorHTTPClient`, `WithConnectorStateTTL` (10 min),
   `WithConnectorClock`
 - `oauth2test.NewIssuer(t, clientID, clientSecret, redirectURIs...)`: a local
@@ -222,7 +225,8 @@ value persisted at login. No transport-only trust shortcut is taken.
 - Absolute lifetime cap (incl. refresh TTL cap), idle timeout with
   header/context background markers, activity write throttling, logout
   between read and activity write stays deleted
-- Outage grace boundaries (5xx, transport error, 4xx)
+- Outage grace boundaries (5xx, transport error, 4xx); 400 and 401 refuse,
+  408 and 429 are transient, in Client refresh and Connector.Fresh
 - Back-channel logout token validation (valid, wrong aud/iss, bad
   signature, replayed jti, events, nonce, iat window, sid vs sub),
   `DeleteSessionsBySubject`, memory index consistency

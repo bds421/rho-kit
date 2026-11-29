@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/core/v2/secret"
+	"github.com/bds421/rho-kit/resilience/v2/retry"
 )
 
 // refreshTimeout bounds one shared refresh (token endpoint + store writes).
@@ -51,12 +51,12 @@ var errRefreshLockTimeout = errors.New("oauth2: timed out waiting for the sessio
 //   - A returned ID token is verified like the login ID token and must carry
 //     the same subject; its claims then replace the session claims.
 //   - When the provider rejects the refresh (a 4xx token-endpoint response
-//     such as invalid_grant) or the refreshed ID token is invalid, the
-//     session is deleted and [ErrSessionNotFound] is returned. A transport
-//     failure or 5xx response while the current access token is still
-//     unexpired keeps serving the current session and retries on the next
-//     request; once it has expired (plus [WithRefreshOutageGrace]) the
-//     session is treated as expired.
+//     such as invalid_grant, other than 408 and 429) or the refreshed ID
+//     token is invalid, the session is deleted and [ErrSessionNotFound] is
+//     returned. A transport failure, 408, 429 or 5xx while the current
+//     access token is still unexpired keeps serving the current session
+//     and retries on the next request; once it has expired (plus
+//     [WithRefreshOutageGrace]) the session is treated as expired.
 //   - Sessions without a refresh token or without a known expiry are not
 //     touched.
 //   - The write is a compare-and-set when the store implements
@@ -83,7 +83,7 @@ func WithTokenRefresh(leeway time.Duration) Option {
 // every user out. The returned session then carries the expired access
 // token; callers that forward it to resource servers see those reject it.
 // Each request during the grace period retries the refresh. A provider
-// rejection (4xx) or an invalid refreshed ID token still ends the session
+// rejection (4xx other than 408 and 429) or an invalid refreshed ID token still ends the session
 // immediately, and the absolute lifetime and idle timeout still apply.
 // Default: 0 (the session ends once the access token has expired).
 // Only effective with [WithTokenRefresh].
@@ -304,14 +304,15 @@ func (c *Client) refreshFailed(ctx context.Context, sessionID string, current Se
 }
 
 // refreshRejected reports whether the token endpoint definitively refused
-// the refresh (a 4xx OAuth2 error such as invalid_grant). Transport errors
-// and 5xx responses are transient.
+// the refresh: an OAuth2 error answer such as invalid_grant (400, 401)
+// whose status is not worth retrying. Transport errors and the answers
+// retry.RetryableStatus names (408, 429, 5xx) are transient.
 func refreshRejected(err error) bool {
 	var re *xoauth2.RetrieveError
 	if !errors.As(err, &re) {
 		return false
 	}
-	return re.Response == nil || re.Response.StatusCode < http.StatusInternalServerError
+	return re.Response == nil || !retry.RetryableStatus(re.Response.StatusCode)
 }
 
 // applyRefreshedIDToken verifies the ID token of a refresh, which must

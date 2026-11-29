@@ -437,8 +437,8 @@ Browser-session extras, all opt-in:
 - `appoidc.WithClientOption(oauth2.WithTokenRefresh(leeway))` refreshes an
   access token that expires within `leeway` when the session holds a refresh
   token (single-flight per session, re-read before refresh, persisted). A
-  provider rejection (4xx) or invalid refreshed ID token deletes the session;
-  a transport/5xx failure keeps serving the session until the access token
+  provider rejection (a 4xx other than 408 and 429) or invalid refreshed ID
+  token deletes the session; a transport, 408, 429 or 5xx failure keeps serving the session until the access token
   expires.
 - `appoidc.WithClientOption(oauth2.WithRPInitiatedLogout(postLogoutURI))`
   makes `POST /oauth/logout` answer `200 {"logout_url": ...}` (the provider
@@ -454,7 +454,8 @@ Browser-session extras, all opt-in:
   middleware) on polling and realtime-token renewal so they do not count.
   Idle timeout requires a store with compare-and-set (memory, redis).
 - `oauth2.WithRefreshOutageGrace(d)` keeps sessions up to d past access-token
-  expiry while refresh fails with transport/5xx errors; 4xx still logs out.
+  expiry while refresh fails with transport, 408, 429 or 5xx errors; another
+  4xx still logs out.
 - With `auth/oauth2/redis`, token refresh is serialized across replicas
   (per-session SET NX PX lock); a waiting replica reuses the other's tokens.
 - `appoidc.WithBackChannelLogout()` mounts `POST /oauth/backchannel-logout`
