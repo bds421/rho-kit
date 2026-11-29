@@ -189,9 +189,12 @@ func TestFinishRefusesAnotherBrowserProviderOrReplay(t *testing.T) {
 		_, err := h.post("/saml/acs/p1", s.req.RelayState, h.idp.Response(t, h.answer(s)), nil)
 		assert.ErrorIs(t, err, saml.ErrBindingMismatch)
 		other := &http.Cookie{Name: s.cookie.Name, Value: "forged"}
-		s2 := h.start()
-		_, err = h.post("/saml/acs/p1", s2.req.RelayState, h.idp.Response(t, h.answer(s2)), other)
+		_, err = h.post("/saml/acs/p1", s.req.RelayState, h.idp.Response(t, h.answer(s)), other)
 		assert.ErrorIs(t, err, saml.ErrBindingMismatch)
+		// The refused answers did not use up the sign-in: the browser that
+		// started it still finishes it.
+		_, err = h.finish(s, h.answer(s))
+		require.NoError(t, err)
 	})
 	t.Run("another provider's ACS", func(t *testing.T) {
 		h := newHarness(t)

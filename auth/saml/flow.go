@@ -195,9 +195,6 @@ func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve func(ctx c
 	return resultOf(stored, cfg, v), nil
 }
 
-// cookie is the browser binding. SameSite is None: the identity provider
-// posts back cross-site, and a Lax or Strict cookie does not come along on
-// a cross-site POST. The binding value, not SameSite, refuses login CSRF.
 // take returns the request named by relayState once, and only to the
 // browser holding its binding cookie: the binding is checked before the
 // request is taken, so a leaked RelayState cannot use up the sign-in of
@@ -221,6 +218,9 @@ func (f *Flow) take(w http.ResponseWriter, r *http.Request, relayState string) (
 	return stored, nil
 }
 
+// cookie is the browser binding. SameSite is None: the identity provider
+// posts back cross-site, and a Lax or Strict cookie does not come along on
+// a cross-site POST. The binding value, not SameSite, refuses login CSRF.
 func (f *Flow) cookie(relayState, binding string, ttl time.Duration) *http.Cookie {
 	return &http.Cookie{ //nolint:gosec // G124: SameSite=None is required for the cross-site POST; the cookie is __Host-, Secure and HttpOnly.
 		Name: cookiePrefix + hash(relayState)[:16], Value: binding, Path: "/",
