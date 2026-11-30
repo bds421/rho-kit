@@ -6,7 +6,7 @@ require (
 	github.com/bds421/rho-kit/core/v2 v2.65.0
 	github.com/bds421/rho-kit/infra/v2 v2.65.0
 	github.com/bds421/rho-kit/observability/v2 v2.65.0
-	github.com/pkg/sftp v1.13.12
+	github.com/pkg/sftp v1.13.13
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.47.0
