@@ -23,7 +23,9 @@
 // provider sends unasked (IdP-initiated) is refused.
 //
 // [Metadata] is the service provider's metadata for an identity provider
-// to import; [ParseIdPMetadata] reads an identity provider's.
+// to import; it needs only the service provider's side of a Config, so it
+// is published before the identity provider is set up.
+// [ParseIdPMetadata] reads an identity provider's.
 // The cache sub-package stores requests and used assertions in a
 // data/cache backend (Redis for several replicas); samltest is a local
 // identity provider for tests.

@@ -12,6 +12,15 @@ No breaking changes.
   caller's own check (a bound, a range across two settings) to the list
   `Err` reports.
 
+### auth/saml
+
+- **fix: `Metadata` needs only the service provider's side.** It checks
+  `SPEntityID`, `ACSURL`, `SPKey` and `SPCertificate` and no longer the
+  identity provider's entity ID, SSO URL and certificates, which the
+  metadata does not name, so a service provider publishes it before its
+  identity provider is set up. `Flow.Start` and `Flow.Finish` check the
+  whole `Config` as before.
+
 ## v2.64.0 — 2026-11-29
 
 Every workspace module is released at v2.64.0 (`release/v2.64.0`). No breaking changes.

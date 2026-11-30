@@ -51,19 +51,17 @@ func TestWeakKeysAreRefused(t *testing.T) {
 		t.Run("IdP "+name, func(t *testing.T) {
 			cfg := h.cfg
 			cfg.IdPCertificates = []*x509.Certificate{h.idp.Cert, cert}
-			_, err := saml.Metadata(cfg, h.now)
-			require.ErrorIs(t, err, saml.ErrInvalidConfig)
+			require.ErrorIs(t, h.startWith(cfg), saml.ErrInvalidConfig)
 			md := strings.Replace(string(h.idp.Metadata()), base64.StdEncoding.EncodeToString(h.idp.Cert.Raw),
 				base64.StdEncoding.EncodeToString(cert.Raw), 1)
-			_, err = saml.ParseIdPMetadata([]byte(md))
+			_, err := saml.ParseIdPMetadata([]byte(md))
 			assert.ErrorIs(t, err, saml.ErrInvalidMetadata)
 		})
 	}
 	t.Run("IdP ECDSA P-256", func(t *testing.T) {
 		cfg := h.cfg
 		cfg.IdPCertificates = []*x509.Certificate{certFor(t, &p256.PublicKey)}
-		_, err := saml.Metadata(cfg, h.now)
-		assert.NoError(t, err)
+		assert.NoError(t, h.startWith(cfg))
 	})
 	t.Run("SP RSA 1024", func(t *testing.T) {
 		cfg := h.cfg

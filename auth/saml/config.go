@@ -61,25 +61,39 @@ func (c Config) nameIDFormat() string {
 	return c.NameIDFormat
 }
 
+// validate checks the whole Config a sign-in needs: the identity
+// provider's side and the service provider's.
 func (c Config) validate() error {
 	switch {
-	case c.IdPEntityID == "" || c.SPEntityID == "":
-		return fmt.Errorf("%w: the entity IDs are required", ErrInvalidConfig)
-	case !httpsURL(c.IdPSSOURL) || !httpsURL(c.ACSURL):
-		return fmt.Errorf("%w: the SSO and ACS URLs must be https URLs", ErrInvalidConfig)
+	case c.IdPEntityID == "":
+		return fmt.Errorf("%w: the identity provider's entity ID is required", ErrInvalidConfig)
+	case !httpsURL(c.IdPSSOURL):
+		return fmt.Errorf("%w: the SSO URL must be an https URL", ErrInvalidConfig)
 	case len(c.IdPCertificates) == 0:
 		return fmt.Errorf("%w: the identity provider's signing certificate is required", ErrInvalidConfig)
+	}
+	for _, cert := range c.IdPCertificates {
+		if cert == nil || !strongKey(cert.PublicKey) {
+			return fmt.Errorf("%w: an identity provider certificate's key is weaker than RSA 2048 or P-256", ErrInvalidConfig)
+		}
+	}
+	return c.validateSP()
+}
+
+// validateSP checks the service provider's side alone, what its metadata
+// publishes: it is written before the identity provider is known.
+func (c Config) validateSP() error {
+	switch {
+	case c.SPEntityID == "":
+		return fmt.Errorf("%w: the service provider's entity ID is required", ErrInvalidConfig)
+	case !httpsURL(c.ACSURL):
+		return fmt.Errorf("%w: the ACS URL must be an https URL", ErrInvalidConfig)
 	case c.SPKey == nil || c.SPCertificate == nil:
 		return fmt.Errorf("%w: the service provider's key and certificate are required", ErrInvalidConfig)
 	case !c.SPKey.PublicKey.Equal(c.SPCertificate.PublicKey):
 		return fmt.Errorf("%w: the service provider's certificate is not its key's", ErrInvalidConfig)
 	case !strongKey(&c.SPKey.PublicKey):
 		return fmt.Errorf("%w: the service provider's key is weaker than RSA 2048", ErrInvalidConfig)
-	}
-	for _, cert := range c.IdPCertificates {
-		if cert == nil || !strongKey(cert.PublicKey) {
-			return fmt.Errorf("%w: an identity provider certificate's key is weaker than RSA 2048 or P-256", ErrInvalidConfig)
-		}
 	}
 	return nil
 }
