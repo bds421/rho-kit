@@ -132,7 +132,7 @@ row you start from:
 | Bound work at once per key across instances (leases in Redis) | `data/lock/redislock.Slots` (`TryAcquire(ctx, key)` returns `release, ok, err`) | [redis](docs/ai/redis.md) |
 | Composable lifecycle | `runtime/lifecycle` (Runner, Component) | [utilities](docs/ai/utilities.md) |
 | Typed context keys | `core/contextutil` | [utilities](docs/ai/utilities.md) |
-| Struct-tag config loading | `core/config` | [bootstrap](docs/ai/bootstrap.md) |
+| Struct-tag config loading; settings read one by one with every error reported at once | `core/config` (`Load`; `Parser` with `Int`, `Bool`, `Float64`, `PositiveInt` and `Fail(err)` for the caller's own checks, then `Err`) | [bootstrap](docs/ai/bootstrap.md) |
 | Explicit middleware chains | `httpx/middleware/stack` (Chain) | [http](docs/ai/http.md) |
 | Store/retrieve files | `infra/storage` + backend (s3/azure/gcs/sftp/local) | [storage](docs/ai/storage.md) |
 | Multi-disk file storage | `infra/storage` (Manager) | [storage](docs/ai/storage.md) |

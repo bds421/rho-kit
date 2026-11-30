@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.65.0 — unreleased
+
+No breaking changes.
+
+### core/config
+
+- **feat: `Parser.PositiveInt` and `Parser.Fail`.** `PositiveInt(name,
+  fallback)` collects an error for a value that is not a whole number above
+  zero and returns the fallback for it; `Fail(err)` adds an error of the
+  caller's own check (a bound, a range across two settings) to the list
+  `Err` reports.
+
 ## v2.64.0 — 2026-11-29
 
 Every workspace module is released at v2.64.0 (`release/v2.64.0`). No breaking changes.

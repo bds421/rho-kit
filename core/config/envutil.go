@@ -104,8 +104,9 @@ func GetFloat64(key string, fallback float64) (float64, error) {
 	return f, nil
 }
 
-// Parser collects errors from multiple env var parse calls, reporting all
-// failures at once instead of failing on the first one.
+// Parser collects the errors of several settings, its own parse errors
+// and its caller's checks ([Parser.Fail]), so a start reports them all at
+// once instead of failing on the first one.
 type Parser struct {
 	errs []error
 }
@@ -115,6 +116,23 @@ func (p *Parser) Int(name string, def int) int {
 	v, err := GetInt(name, def)
 	if err != nil {
 		p.errs = append(p.errs, err)
+	}
+	return v
+}
+
+// PositiveInt parses an integer environment variable that must be
+// greater than zero, def when it is unset. A value that is not a whole
+// number or not positive is collected as an error, and def is returned
+// for it. The error names the variable, never its value.
+func (p *Parser) PositiveInt(name string, def int) int {
+	v, err := GetInt(name, def)
+	switch {
+	case err != nil:
+		p.errs = append(p.errs, err)
+		return def
+	case v <= 0 && os.Getenv(name) != "":
+		p.errs = append(p.errs, redact.Safef("%s must be a positive whole number", name))
+		return def
 	}
 	return v
 }
@@ -135,6 +153,15 @@ func (p *Parser) Float64(name string, def float64) float64 {
 		p.errs = append(p.errs, err)
 	}
 	return v
+}
+
+// Fail collects an error of the caller's own check of a setting (a bound,
+// a range across two settings), reported by [Parser.Err] with the parse
+// errors. A nil error is ignored.
+func (p *Parser) Fail(err error) {
+	if err != nil {
+		p.errs = append(p.errs, err)
+	}
 }
 
 // Err returns all collected errors joined together, or nil if none.

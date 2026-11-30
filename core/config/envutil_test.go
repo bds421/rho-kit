@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -256,4 +257,56 @@ func TestMustGetSecret_BadFileLogRedactsKeyAndError(t *testing.T) {
 func TestMustGetSecret_HappyPath(t *testing.T) {
 	t.Setenv("HAPPY_MUST_SECRET", "value")
 	assert.Equal(t, "value", MustGetSecret("HAPPY_MUST_SECRET", ""))
+}
+
+func TestParser_PositiveInt(t *testing.T) {
+	tests := []struct {
+		name, raw string
+		set       bool
+		want      int
+		wantErr   string
+	}{
+		{name: "unset", want: 7},
+		{name: "positive", raw: "3", set: true, want: 3},
+		{name: "zero", raw: "0", set: true, want: 7, wantErr: "must be a positive whole number"},
+		{name: "negative", raw: "-4", set: true, want: 7, wantErr: "must be a positive whole number"},
+		{name: "not a number", raw: "secret-token", set: true, want: 7, wantErr: "invalid integer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.set {
+				t.Setenv("PARSER_POSITIVE", tt.raw)
+			}
+			var p Parser
+			assert.Equal(t, tt.want, p.PositiveInt("PARSER_POSITIVE", 7))
+			err := p.Err()
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.Contains(t, err.Error(), "PARSER_POSITIVE")
+			if tt.raw != "" {
+				assert.NotContains(t, err.Error(), tt.raw)
+			}
+		})
+	}
+}
+
+func TestParser_Fail(t *testing.T) {
+	t.Setenv("P_FAIL_INT_BAD", "x")
+	var p Parser
+	_ = p.Int("P_FAIL_INT_BAD", 0)
+	own := errors.New("P_FAIL_MIN must not exceed P_FAIL_MAX")
+	p.Fail(own)
+	p.Fail(nil)
+	err := p.Err()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, own)
+	assert.Contains(t, err.Error(), "P_FAIL_INT_BAD")
+
+	var clean Parser
+	clean.Fail(nil)
+	assert.NoError(t, clean.Err())
 }
