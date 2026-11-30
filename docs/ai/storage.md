@@ -46,7 +46,10 @@ Atomic Put note: `localbackend` stages writes as `.tmp-<suffix>` basenames;
 `sftpbackend` stages as `<key>.tmp-<16hex>`. `ValidateKey` rejects caller keys
 whose path segment starts with `.tmp-`. Both backends filter their staging-name
 patterns out of `List` so in-flight or crash-orphaned temps never surface as
-objects.
+objects. A temp that a crashed `localbackend` Put or Copy left behind is removed
+by `Backend.RemoveStaleTemporaries(ctx, olderThan)`: it removes regular `.tmp-*`
+files under the root older than `olderThan`, follows no symlink and returns the
+count. Run it periodically with `olderThan` well above the longest write.
 
 S3, GCS, Azure Blob Storage, and SFTP backends expose matching Prometheus
 operation-duration and operation-error metrics with `storage_instance` and

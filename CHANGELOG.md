@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.66.0 — unreleased
+
+### infra/storage/localbackend
+
+- **feat: `Backend.RemoveStaleTemporaries` removes a crashed write's temp
+  files.** Put and Copy stage a `.tmp-*` file beside the key and rename it
+  at the end; a process that dies in between left that file for good, since
+  Delete does not reach it and List skips it.
+  `RemoveStaleTemporaries(ctx, olderThan)` walks the root through the same
+  `os.Root` as the other methods and removes the regular `.tmp-*` files whose
+  modification time is older than `olderThan` (which must be positive). It
+  follows no symlink, removes no directory or object, ignores a file that
+  vanished meanwhile, joins the errors of single removals without stopping,
+  stops on a cancelled ctx and returns the count.
+
 ## v2.65.0 — 2026-11-30
 
 No breaking changes outside the integration test helpers
