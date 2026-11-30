@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.65.0 — unreleased
+## v2.65.0 — 2026-11-30
 
 No breaking changes outside the integration test helpers
 (`storagetest.StartMinIO` is now `StartSeaweedFS`).
