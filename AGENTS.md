@@ -134,9 +134,9 @@ row you start from:
 | Typed context keys | `core/contextutil` | [utilities](docs/ai/utilities.md) |
 | Struct-tag config loading; settings read one by one with every error reported at once | `core/config` (`Load`; `Parser` with `Int`, `Bool`, `Float64`, `PositiveInt` and `Fail(err)` for the caller's own checks, then `Err`) | [bootstrap](docs/ai/bootstrap.md) |
 | Explicit middleware chains | `httpx/middleware/stack` (Chain) | [http](docs/ai/http.md) |
-| Store/retrieve files | `infra/storage` + backend (s3/azure/gcs/sftp/local) | [storage](docs/ai/storage.md) |
+| Store/retrieve files; read part of one at any offset (a zip as one object) | `infra/storage` + backend (s3/azure/gcs/sftp/local); `AsRangeReader` (`GetRange` on s3/local/mem, the hooks decorator and the encryption wrapper), `OpenReaderAt` for an `io.ReaderAt` pinned to the version it opened | [storage](docs/ai/storage.md) |
 | Multi-disk file storage | `infra/storage` (Manager) | [storage](docs/ai/storage.md) |
-| Encrypt files at rest (streaming, any size; truncation, reordering and tampering fail with `ErrInvalidCiphertext`); delete and list them without the key (`WithoutKey`) | `infra/storage/encryption` | [storage](docs/ai/storage.md) |
+| Encrypt files at rest (streaming, any size; truncation, reordering and tampering fail with `ErrInvalidCiphertext`); read a range of one, decrypting only its segments (`GetRange`); delete and list them without the key (`WithoutKey`) | `infra/storage/encryption` | [storage](docs/ai/storage.md) |
 | Scan uploaded files for malware | `infra/storage/storagehttp/uploadsec` + `infra/storage/storagehttp/uploadsec/clamav` | [storage](docs/ai/storage.md) |
 | Publish/consume AMQP messages | `infra/messaging/amqpbackend` (Publisher, Consumer) | [messaging](docs/ai/messaging.md) |
 | Publish/consume Kafka messages | `infra/messaging/kafkabackend` (Publisher, Subscriber) | [messaging](docs/ai/messaging.md) |

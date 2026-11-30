@@ -29,6 +29,24 @@ No breaking changes.
   the default queue and with `FetchOnlyKnownKinds`, for a second role on
   the same schema; a registry without a queue returns `ErrNoQueue`.
 
+### infra/storage, infra/storage/s3backend, infra/storage/encryption
+
+- **feat: ranged reads.** `storage.RangeReader` (`GetRange(ctx, key,
+  storage.Range{Offset, Length, IfMatch})`, found with `AsRangeReader`) reads
+  part of an object; `localbackend`, `membackend` and `s3backend` (an HTTP
+  Range with If-Match, the size from Content-Range, an endpoint that ignores
+  the range fails) implement it. An offset past the end fails with
+  `ErrInvalidRange`, an `IfMatch` of another version with `ErrObjectChanged`.
+  `WithHooks` implements it itself: the key is validated and `AfterGet` fires.
+  `storage.OpenReaderAt` gives an `io.ReaderAt` in 1 MiB blocks for formats
+  with random access, such as a zip kept as one object, and pins the version
+  it opened, so a replaced object fails rather than mixing versions.
+  `encryption`'s `GetRange` reads the header and only the 64 KiB segments a
+  range falls in and authenticates each; a changed, moved, reordered or
+  cut-off segment fails with `ErrInvalidCiphertext`, its ETag names the
+  version by the header, and `OpenReaderAt` authenticates the size by reading
+  the last block at open.
+
 ## v2.64.0 — 2026-11-29
 
 Every workspace module is released at v2.64.0 (`release/v2.64.0`). No breaking changes.
