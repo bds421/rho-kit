@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.66.0 — unreleased
+## v2.66.0 — 2026-11-30
 
 ### infra/storage/localbackend
 
