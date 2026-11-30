@@ -21,6 +21,14 @@ No breaking changes.
   identity provider is set up. `Flow.Start` and `Flow.Finish` check the
   whole `Config` as before.
 
+### data/queue/riverqueue
+
+- **feat: `periodic.Registry.QueueClient`, a worker client that never
+  leads.** It works only the queues added with `Queue`, without leader
+  election (so without the periodic tasks and River's maintenance), without
+  the default queue and with `FetchOnlyKnownKinds`, for a second role on
+  the same schema; a registry without a queue returns `ErrNoQueue`.
+
 ## v2.64.0 — 2026-11-29
 
 Every workspace module is released at v2.64.0 (`release/v2.64.0`). No breaking changes.
