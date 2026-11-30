@@ -67,8 +67,11 @@ func (e *EncryptedStorage) GetRange(ctx context.Context, key string, r storage.R
 	plain, _ := plaintextSize(meta.Size) // checked by openHeader
 	end := min(plain, r.Offset+r.Length)
 	from, to := segmentOf(r.Offset), segmentOf(end-1)
+	skip := r.Offset - plainStart(from)
 	if r.Offset >= plain {
-		from, to, end = opener.last, opener.last, r.Offset
+		// Authenticate the last segment, so the size the refusal rests on is
+		// the object's, then refuse the range.
+		from, to, end, skip = opener.last, opener.last, r.Offset, 0
 	}
 	start := cipherStart(from)
 	body, _, err := rr.GetRange(ctx, key, storage.Range{
@@ -79,7 +82,7 @@ func (e *EncryptedStorage) GetRange(ctx context.Context, key string, r storage.R
 	}
 	sr := &segmentReader{
 		body: body, opener: opener, size: meta.Size, next: from, to: to,
-		skip: max(r.Offset-plainStart(from), 0), remain: max(end-r.Offset, 0),
+		skip: skip, remain: max(end-r.Offset, 0),
 		sealed: make([]byte, SegmentSize), buf: make([]byte, 0, plainSegment),
 	}
 	if err := sr.openNext(); err != nil {

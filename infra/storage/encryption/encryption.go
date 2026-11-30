@@ -252,8 +252,10 @@ func (e *EncryptedStorage) mainKey(ctx context.Context) ([]byte, error) {
 // each of them authentic and in place, so a caller must treat the
 // transfer as failed on any error rather than io.EOF, as with any stream.
 //
-// meta.Size is the plaintext size. Callers MUST Close the reader; it
-// holds the backend's.
+// meta.Size is the plaintext size; meta.ETag is the backend's, of the
+// ciphertext. It is not the version [EncryptedStorage.GetRange] names: a
+// GetRange IfMatch takes the ETag of an earlier GetRange. Callers MUST
+// Close the reader; it holds the backend's.
 func (e *EncryptedStorage) Get(ctx context.Context, key string) (io.ReadCloser, storage.ObjectMeta, error) {
 	return e.getWith(ctx, key, func(ctx context.Context) (io.ReadCloser, storage.ObjectMeta, error) {
 		return e.backend.Get(ctx, key)

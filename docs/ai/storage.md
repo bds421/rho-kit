@@ -120,33 +120,38 @@ upload, err := uploader.InitUpload(ctx, key, meta)
 
 Use `storage.AsMultipartUploadLister` for bounded stale-session collection.
 The retry and circuit-breaker decorators preserve both multipart capabilities.
+The encryption decorator intentionally remains opaque because raw provider
+parts would bypass its client-side encryption; use S3 server-side encryption
+or a dedicated encrypted multipart adapter instead. Backends configured with
+whole-object upload validators reject multipart initialization because those
+validators cannot honestly validate independent parts.
+
 Ranged reads: `storage.AsRangeReader(s)` finds `GetRange(ctx, key,
 storage.Range{Offset, Length, IfMatch})`, which returns at most `Length` bytes
 from `Offset` (fewer at the end; `meta.Size` is the whole object's, `meta.ETag`
-and `meta.LastModified` name the version where the backend has them; an offset
-at or past the end fails with `storage.ErrInvalidRange`, an `IfMatch` of
-another version with `storage.ErrObjectChanged`, sent as If-Match on S3).
+and `meta.LastModified` name the version where the backend has them: S3's
+ETag, a digest of device, inode, size and modification time on local disk,
+none in memory; an offset at or past the end fails with
+`storage.ErrInvalidRange`, an `IfMatch` of another version with
+`storage.ErrObjectChanged`, sent as If-Match on S3).
 `storage.WithHooks` implements it itself, so a ranged read validates the key
-and fires `AfterGet` like `Get`. `storage.OpenReaderAt(ctx, s, key)` turns it
-into an `io.ReaderAt` with `Size()` for formats with random access, such as a
-zip kept as one object: it reads `storage.ReaderAtBlockSize` (1 MiB) at a time,
-keeps the last four blocks, reads the first and last block at open, and pins
-the version it opened (size, ETag, last modification), so an object replaced
-while it is read, even by one of the same size, fails with
-`storage.ErrObjectChanged` instead of mixing versions. A store without ranged
-reads fails with `storage.ErrRangeUnavailable`.
+and fires `AfterGet` like `Get`, once per backend read: a `ReaderAt` fires it
+per block, and under the encryption wrapper each `GetRange` reads twice
+(header, segments) with the ciphertext's meta, so put the hooks outside the
+encryption layer. `storage.OpenReaderAt(ctx, s, key)` turns it into an
+`io.ReaderAt` with `Size()` for formats with random access, such as a zip kept
+as one object: it reads `storage.ReaderAtBlockSize` (1 MiB) at a time, keeps
+the last four blocks, reads the first and last block at open, and pins the
+version it opened (size, ETag, last modification), so an object replaced while
+it is read, even by one of the same size, fails with `storage.ErrObjectChanged`
+instead of mixing versions. A store without ranged reads fails with
+`storage.ErrRangeUnavailable`.
 
 ```go
 ra, err := storage.OpenReaderAt(ctx, store, "imports/archive.zip")
 if err != nil { return err }
 zr, err := zip.NewReader(ra, ra.Size())
 ```
-
-The encryption decorator intentionally remains opaque because raw provider
-parts would bypass its client-side encryption; use S3 server-side encryption
-or a dedicated encrypted multipart adapter instead. Backends configured with
-whole-object upload validators reject multipart initialization because those
-validators cannot honestly validate independent parts.
 
 Shared helpers such as `storage.DeleteMany` and `storage.CopyMany` validate
 keys before touching a backend and reject batches above

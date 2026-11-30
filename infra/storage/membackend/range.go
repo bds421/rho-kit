@@ -11,9 +11,10 @@ import (
 
 var _ storage.RangeReader = (*Backend)(nil)
 
-// GetRange implements [storage.RangeReader]: a copy of the bytes of r. The
-// meta's LastModified names the version (the backend keeps no ETag, so an
-// IfMatch matches none).
+// GetRange implements [storage.RangeReader]: a copy of the bytes of r. Put
+// stores no ETag, so the meta's ETag is empty and its LastModified (the
+// Put's time) names the version; an IfMatch is compared with the empty
+// ETag, so any IfMatch fails with [storage.ErrObjectChanged].
 func (b *Backend) GetRange(ctx context.Context, key string, r storage.Range) (io.ReadCloser, storage.ObjectMeta, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, storage.ObjectMeta{}, err

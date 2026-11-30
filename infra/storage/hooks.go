@@ -24,7 +24,12 @@ type Hooks struct {
 	// AfterDelete is called after a successful Delete.
 	AfterDelete func(ctx context.Context, key string)
 
-	// AfterGet is called after a successful Get (before the caller reads the body).
+	// AfterGet is called after a successful Get or ranged read (before the
+	// caller reads the body), once per backend read: a [ReaderAt] fires it
+	// per block it reads, and under the encryption wrapper each GetRange
+	// reads twice (header, segments) with the ciphertext's meta. Put the
+	// hooks outside the encryption layer to see one read per call with the
+	// plaintext's meta.
 	AfterGet func(ctx context.Context, key string, meta ObjectMeta)
 
 	// AfterCopy is called after a successful Copy.
@@ -43,8 +48,10 @@ type Hooks struct {
 //
 // The wrapper forwards [Lister], [Copier], [PresignedStore], and
 // [PublicURLer] capabilities if the underlying backend implements them.
-// It always implements [RangeReader]: a ranged read fires AfterGet and
-// fails with [ErrRangeUnavailable] over a backend without ranged reads.
+// It always implements [RangeReader]: each ranged read fires AfterGet (so
+// a [ReaderAt] fires it per block; wrap outside the encryption layer, whose
+// ranged reads are two backend reads each) and fails with
+// [ErrRangeUnavailable] over a backend without ranged reads.
 // [DeleteMany] runs through sequential [Storage.Delete], so BeforeDelete/
 // AfterDelete fire for every key in a batch.
 //

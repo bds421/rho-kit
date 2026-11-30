@@ -20,10 +20,10 @@ import (
 )
 
 // S3 answers a Range with the part and the object's size in
-// Content-Range, refuses an offset past the end with InvalidRange and an
-// If-Match of a replaced version with 412, and an encrypted zip kept as
-// one object opens through a ReaderAt, which a replacement after open
-// fails.
+// Content-Range; an offset past the end and any range of an empty object
+// fail with ErrInvalidRange, an If-Match of a replaced version with
+// ErrObjectChanged; and an encrypted zip kept as one object opens through
+// a ReaderAt, which a replacement after open fails.
 func TestS3RangedReadsOfAnEncryptedArchive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -42,6 +42,12 @@ func TestS3RangedReadsOfAnEncryptedArchive(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrInvalidRange)
 	_, _, err = backend.GetRange(ctx, "missing", storage.Range{Length: 1})
 	require.ErrorIs(t, err, storage.ErrObjectNotFound)
+	require.NoError(t, backend.Put(ctx, "empty", bytes.NewReader(nil), storage.ObjectMeta{}))
+	_, _, err = backend.GetRange(ctx, "empty", storage.Range{Length: 1})
+	require.ErrorIs(t, err, storage.ErrInvalidRange, "an empty object has no range")
+	empty, err := storage.OpenReaderAt(ctx, backend, "empty")
+	require.NoError(t, err)
+	require.Zero(t, empty.Size())
 	require.NoError(t, backend.Put(ctx, "plain", bytes.NewReader([]byte("9876543210")), storage.ObjectMeta{Size: 10}))
 	_, _, err = backend.GetRange(ctx, "plain", storage.Range{Length: 1, IfMatch: meta.ETag})
 	require.ErrorIs(t, err, storage.ErrObjectChanged, "If-Match of the replaced version")

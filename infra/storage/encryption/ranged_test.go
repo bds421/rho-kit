@@ -58,8 +58,10 @@ func TestGetRangeAtSegmentBoundaries(t *testing.T) {
 				require.True(t, bytes.Equal(plaintext[off:min(n, off+length)], got), "size %d at %d for %d", n, off, length)
 			}
 		}
-		_, _, err := readRange(t, enc, "obj", n, 1)
-		assert.ErrorIs(t, err, storage.ErrInvalidRange, "size %d past the end", n)
+		for _, past := range []int64{n, n + 1, n + SegmentSize} {
+			_, _, err := readRange(t, enc, "obj", past, 1)
+			assert.ErrorIs(t, err, storage.ErrInvalidRange, "size %d at %d past the end", n, past)
+		}
 	}
 }
 
@@ -79,7 +81,7 @@ func FuzzGetRange(f *testing.F) {
 		n := int64(size) % int64(len(plaintext)+1)
 		key := "fuzz"
 		require.NoError(t, enc.Put(t.Context(), key, bytes.NewReader(plaintext[:n]), storage.ObjectMeta{Size: n}))
-		off, l := int64(offset)%(n+1), int64(length)%(2*plainSegment)+1
+		off, l := int64(offset)%(n+2*plainSegment), int64(length)%(2*plainSegment)+1
 		got, meta, err := readRange(t, enc, key, off, l)
 		if off >= n {
 			require.ErrorIs(t, err, storage.ErrInvalidRange)

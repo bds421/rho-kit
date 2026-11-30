@@ -52,6 +52,7 @@ func TestGetRangeFailures(t *testing.T) {
 		"past the end":    {answer(nil, &smithy.GenericAPIError{Code: "InvalidRange"}), storage.ErrInvalidRange},
 		"another version": {answer(nil, &smithy.GenericAPIError{Code: "PreconditionFailed"}), storage.ErrObjectChanged},
 		"missing":         {answer(nil, &smithy.GenericAPIError{Code: "NoSuchKey"}), storage.ErrObjectNotFound},
+		"empty object":    {answer(&s3.GetObjectOutput{Body: io.NopCloser(strings.NewReader("")), ContentLength: aws.Int64(0)}, nil), storage.ErrInvalidRange},
 		"range ignored":   {answer(whole(nil), nil), errRangeIgnored},
 		"other range":     {answer(whole(aws.String("bytes 0-9/10")), nil), errRangeIgnored},
 		"unknown total":   {answer(whole(aws.String("bytes 3-6/*")), nil), errRangeIgnored},

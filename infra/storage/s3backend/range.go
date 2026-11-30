@@ -65,6 +65,12 @@ func (b *Backend) GetRange(ctx context.Context, key string, r storage.Range) (io
 		return nil, storage.ObjectMeta{}, opErr
 	}
 
+	// An empty object has no range to answer with: some endpoints send 200
+	// with no body and no Content-Range instead of 416.
+	if out.ContentRange == nil && aws.ToInt64(out.ContentLength) == 0 && out.ContentLength != nil {
+		_ = out.Body.Close()
+		return nil, storage.ObjectMeta{}, storage.ErrInvalidRange
+	}
 	first, total, ok := parseContentRange(aws.ToString(out.ContentRange))
 	if !ok || first != r.Offset {
 		_ = out.Body.Close()

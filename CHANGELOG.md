@@ -33,9 +33,10 @@ No breaking changes.
 
 - **feat: ranged reads.** `storage.RangeReader` (`GetRange(ctx, key,
   storage.Range{Offset, Length, IfMatch})`, found with `AsRangeReader`) reads
-  part of an object; `localbackend`, `membackend` and `s3backend` (an HTTP
-  Range with If-Match, the size from Content-Range, an endpoint that ignores
-  the range fails) implement it. An offset past the end fails with
+  part of an object; `localbackend` (an ETag from device, inode, size and
+  modification time), `membackend` and `s3backend` (an HTTP Range with
+  If-Match, the size from Content-Range, an endpoint that ignores the range
+  fails) implement it. An offset past the end fails with
   `ErrInvalidRange`, an `IfMatch` of another version with `ErrObjectChanged`.
   `WithHooks` implements it itself: the key is validated and `AfterGet` fires.
   `storage.OpenReaderAt` gives an `io.ReaderAt` in 1 MiB blocks for formats
