@@ -407,3 +407,41 @@ func (p *listValidationProbe) List(context.Context, string, storage.ListOptions)
 		yield(storage.ObjectInfo{}, errors.New("backend should not be called"))
 	}
 }
+
+// A ranged read through the hooks is found at the hooks, not past them: it
+// fires AfterGet and rejects an invalid key before the backend sees it.
+func TestWithHooks_RangedReadFiresTheReadHook(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	backend := membackend.New()
+	require.NoError(t, backend.Put(ctx, "obj", bytes.NewReader([]byte("0123456789")), storage.ObjectMeta{}))
+	var got []string
+	hooked := storage.WithHooks(backend, storage.Hooks{
+		AfterGet: func(_ context.Context, key string, meta storage.ObjectMeta) {
+			got = append(got, key)
+			assert.Equal(t, int64(10), meta.Size)
+		},
+	})
+	rr, ok := storage.AsRangeReader(hooked)
+	require.True(t, ok)
+	_, isBackend := rr.(*membackend.Backend)
+	assert.False(t, isBackend, "discovery walked past the hooks")
+
+	rc, _, err := rr.GetRange(ctx, "obj", storage.Range{Offset: 2, Length: 3})
+	require.NoError(t, err)
+	part, _ := io.ReadAll(rc)
+	assert.Equal(t, "234", string(part))
+	assert.Equal(t, []string{"obj"}, got)
+
+	_, _, err = rr.GetRange(ctx, "../obj", storage.Range{Length: 1})
+	assert.ErrorIs(t, err, storage.ErrValidation)
+	assert.Len(t, got, 1, "a refused read fires no hook")
+
+	ra, err := storage.OpenReaderAt(ctx, hooked, "obj")
+	require.NoError(t, err)
+	assert.Equal(t, int64(10), ra.Size())
+	assert.Len(t, got, 2)
+
+	_, _, err = storage.WithHooks(plainOnly{backend}, storage.Hooks{}).(storage.RangeReader).GetRange(ctx, "obj", storage.Range{Length: 1})
+	assert.ErrorIs(t, err, storage.ErrRangeUnavailable)
+}

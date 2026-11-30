@@ -107,6 +107,21 @@ func LoadConfig() (Config, error) {
 
 `sqldb.LoadFields` returns validated PostgreSQL fields and pool settings. Convert those fields into `pgxbackend.Config` in service code, or load a `DATABASE_URL` directly into `pgxbackend.Config{DSN: ...}` when that is simpler.
 
+Settings read one by one go through `config.Parser`, which collects every
+error so a start reports them together: `Int`, `Bool`, `Float64`,
+`PositiveInt` (greater than zero, the fallback when unset) and `Fail(err)`
+for a check of the caller's own, such as a range across two settings.
+
+```go
+var p config.Parser
+workers := p.PositiveInt("WORKERS", 4)
+low, high := p.Int("PORT_LOW", 1024), p.Int("PORT_HIGH", 2048)
+if low > high {
+    p.Fail(errors.New("PORT_LOW must not exceed PORT_HIGH"))
+}
+if err := p.Err(); err != nil { return Config{}, err }
+```
+
 ## Builder Methods
 
 The Builder hosts the HTTP-level cross-cutting primitives. Adapter wiring

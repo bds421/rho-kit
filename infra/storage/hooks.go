@@ -24,7 +24,12 @@ type Hooks struct {
 	// AfterDelete is called after a successful Delete.
 	AfterDelete func(ctx context.Context, key string)
 
-	// AfterGet is called after a successful Get (before the caller reads the body).
+	// AfterGet is called after a successful Get or ranged read (before the
+	// caller reads the body), once per backend read: a [ReaderAt] fires it
+	// per block it reads, and under the encryption wrapper each GetRange
+	// reads twice (header, segments) with the ciphertext's meta. Put the
+	// hooks outside the encryption layer to see one read per call with the
+	// plaintext's meta.
 	AfterGet func(ctx context.Context, key string, meta ObjectMeta)
 
 	// AfterCopy is called after a successful Copy.
@@ -43,6 +48,10 @@ type Hooks struct {
 //
 // The wrapper forwards [Lister], [Copier], [PresignedStore], and
 // [PublicURLer] capabilities if the underlying backend implements them.
+// It always implements [RangeReader]: each ranged read fires AfterGet (so
+// a [ReaderAt] fires it per block; wrap outside the encryption layer, whose
+// ranged reads are two backend reads each) and fails with
+// [ErrRangeUnavailable] over a backend without ranged reads.
 // [DeleteMany] runs through sequential [Storage.Delete], so BeforeDelete/
 // AfterDelete fire for every key in a batch.
 //
@@ -153,8 +162,37 @@ func (h *hookedStorage) Exists(ctx context.Context, key string) (bool, error) {
 	return h.backend.Exists(ctx, key)
 }
 
+// GetRange validates the key, reads through the backend's [RangeReader]
+// and fires AfterGet as Get does, so a ranged read neither skips the hook
+// nor reaches the backend past it. Over a backend without ranged reads it
+// fails with [ErrRangeUnavailable]; it is on every hooked store so the
+// combinations of forwarded capabilities stay as they are.
+func (h *hookedStorage) GetRange(ctx context.Context, key string, r Range) (io.ReadCloser, ObjectMeta, error) {
+	if err := ValidateKey(key); err != nil {
+		return nil, ObjectMeta{}, err
+	}
+	if err := ValidateRange(r); err != nil {
+		return nil, ObjectMeta{}, err
+	}
+	ranged, ok := AsRangeReader(h.backend)
+	if !ok {
+		return nil, ObjectMeta{}, ErrRangeUnavailable
+	}
+	rc, meta, err := ranged.GetRange(ctx, key, r)
+	if err != nil {
+		return nil, meta, err
+	}
+	if h.hooks.AfterGet != nil {
+		h.hooks.AfterGet(ctx, key, CloneObjectMeta(meta))
+	}
+	return rc, meta, nil
+}
+
 // Compile-time interface compliance check.
-var _ Storage = (*hookedStorage)(nil)
+var (
+	_ Storage     = (*hookedStorage)(nil)
+	_ RangeReader = (*hookedStorage)(nil)
+)
 
 // --- Optional interface forwarding methods ---
 

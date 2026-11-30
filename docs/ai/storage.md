@@ -8,7 +8,7 @@ evidence lives in `cmd/kit-new` scaffold tests and `examples/agentic-service`.
 
 ## When to Use
 
-Use the `infra/storage` package whenever a service needs to store, retrieve, or serve files. Choose the backend based on your infrastructure. Use `Manager` for multi-disk setups. Compose wrappers (encryption, retry, circuit breaker) for production resilience.
+Use the `infra/storage` package whenever a service needs to store, retrieve, or serve files. Choose the backend based on your infrastructure. Use `Manager` for multi-disk setups. Compose wrappers (encryption, hooks) for production; retries and circuit breaking go around the call (`resilience/retry`, `resilience/circuitbreaker`).
 
 ## Backend Decision Tree
 
@@ -35,6 +35,7 @@ before use; missing capabilities return `ok == false` rather than an error.
 | `storage.PublicURLer` | yes | yes | yes | no | no | no |
 | `storage.ExactVersionStore` | versioning* | yes | versioning* | no | immutable* | immutable* |
 | Multipart upload (`AsMultipartUploader`) | yes | no | no | no | no | no |
+| Ranged reads (`AsRangeReader`, `GetRange`) | yes | no | no | no | yes | yes |
 
 * SFTP may implement server-side copy when the remote supports it; check the
 package docs. GCS and Azure deliberately omit `Lister` today — there is no
@@ -118,12 +119,38 @@ upload, err := uploader.InitUpload(ctx, key, meta)
 ```
 
 Use `storage.AsMultipartUploadLister` for bounded stale-session collection.
-The retry and circuit-breaker decorators preserve both multipart capabilities.
 The encryption decorator intentionally remains opaque because raw provider
 parts would bypass its client-side encryption; use S3 server-side encryption
 or a dedicated encrypted multipart adapter instead. Backends configured with
 whole-object upload validators reject multipart initialization because those
 validators cannot honestly validate independent parts.
+
+Ranged reads: `storage.AsRangeReader(s)` finds `GetRange(ctx, key,
+storage.Range{Offset, Length, IfMatch})`, which returns at most `Length` bytes
+from `Offset` (fewer at the end; `meta.Size` is the whole object's, `meta.ETag`
+and `meta.LastModified` name the version where the backend has them: S3's
+ETag, a digest of device, inode, size and modification time on local disk,
+none in memory; an offset at or past the end fails with
+`storage.ErrInvalidRange`, an `IfMatch` of another version with
+`storage.ErrObjectChanged`, sent as If-Match on S3).
+`storage.WithHooks` implements it itself, so a ranged read validates the key
+and fires `AfterGet` like `Get`, once per backend read: a `ReaderAt` fires it
+per block, and under the encryption wrapper each `GetRange` reads twice
+(header, segments) with the ciphertext's meta, so put the hooks outside the
+encryption layer. `storage.OpenReaderAt(ctx, s, key)` turns it into an
+`io.ReaderAt` with `Size()` for formats with random access, such as a zip kept
+as one object: it reads `storage.ReaderAtBlockSize` (1 MiB) at a time, keeps
+the last four blocks, reads the first and last block at open, and pins the
+version it opened (size, ETag, last modification), so an object replaced while
+it is read, even by one of the same size, fails with `storage.ErrObjectChanged`
+instead of mixing versions. A store without ranged reads fails with
+`storage.ErrRangeUnavailable`.
+
+```go
+ra, err := storage.OpenReaderAt(ctx, store, "imports/archive.zip")
+if err != nil { return err }
+zr, err := zip.NewReader(ra, ra.Size())
+```
 
 Shared helpers such as `storage.DeleteMany` and `storage.CopyMany` validate
 keys before touching a backend and reject batches above
@@ -169,8 +196,7 @@ key and serialize writes with exact deletion. Local immutable mode is for
 single-process development and Docker deployments, not shared/network
 filesystems.
 
-Retry, circuit breaker, client-side encryption, and storage hooks preserve
-exact-version semantics. Discover the outer capability with
+Client-side encryption and storage hooks preserve exact-version semantics. Discover the outer capability with
 `storage.AsExactVersionStore` so an opaque decorator cannot be bypassed.
 
 ## Multi-Disk Manager
@@ -216,10 +242,8 @@ hooked := storage.WithHooks(enc, storage.Hooks{
 app.New(...).With(appstorage.Module(hooked))
 ```
 
-**Order matters**: retry wraps the base (retries I/O), circuit breaker wraps retry (fails fast when backend is down), encryption wraps circuit breaker (encrypt/decrypt happens in the caller).
-
 Decorators validate keys, list prefixes, and list pagination options before
-running hooks, retry policies, or circuit-breaker state transitions. Hook
+running hooks. Hook
 callbacks receive cloned `ObjectMeta`, so callbacks can observe metadata but
 cannot silently mutate the storage operation.
 
@@ -394,6 +418,17 @@ a shared user-writable tree.
   it returns; later damage is a `Read` error after the segments before it, and
   `io.EOF` only follows the authenticated last segment, so treat any read error
   as a failed transfer.
+- `GetRange` reads part of an object over a backend with ranged reads: the
+  header, then only the segments the range falls in, each authenticated before
+  its bytes are returned (the first before `GetRange` returns). A changed,
+  moved, reordered or cut-off segment fails with `ErrInvalidCiphertext`; an
+  offset past the end authenticates the last segment before it fails with
+  `storage.ErrInvalidRange`, and `storage.OpenReaderAt` reads the last block at
+  open, so its `Size` is authenticated. Its `meta.ETag` names the version by the
+  header, which every `Put` draws anew, on every backend: `IfMatch` is checked
+  against it, so a `ReaderAt` never decrypts a later block under another
+  version's header. Over a backend without ranged reads it fails with
+  `storage.ErrRangeUnavailable`.
 - `Get`'s reader does not seek, so `storagehttp.ServeFile` streams encrypted
   objects without Range support, with `Content-Length`, and aborts the
   connection (HTTP/2: the stream) when decryption fails after the first bytes.
@@ -412,13 +447,13 @@ a shared user-writable tree.
 
 ## Retry Notes
 
-- `Put` only retries if the reader implements `io.Seeker` (e.g. `*bytes.Reader`, `*os.File`).
-- Non-seekable readers fail immediately — the stream can't be replayed.
+- A retry around `Put` (`resilience/retry` at the call site) can replay it only with a reader that implements `io.Seeker` (e.g. `*bytes.Reader`, `*os.File`); rewind it before each attempt.
+- A non-seekable reader cannot be replayed: do not retry its `Put`.
 
 ## Anti-Patterns
 
 - **Never** use raw client filenames as storage keys — use `storagehttp.UUIDKeyFunc`.
-- **Never** wrap encryption inside retry — encrypt/decrypt should happen at the caller level, not retried.
+- **Never** retry inside the encryption layer — retry the call to the encrypted store, so each attempt encrypts afresh.
 - **Never** skip validators on user uploads — always validate MIME type and size.
 - **Never** treat scanner outages as clean uploads — fail closed on `uploadsec.ErrScannerUnavailable`.
 - **Never** use `localbackend` in production multi-instance deployments.

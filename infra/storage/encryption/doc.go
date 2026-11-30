@@ -18,6 +18,11 @@
 // there; damage further on surfaces as a Read error after the segments
 // before it, and io.EOF only follows an authenticated last segment.
 //
+// GetRange reads part of an object over a backend with ranged reads (local,
+// in-memory, S3): the header and the segments the range falls in, each
+// authenticated, so [storage.OpenReaderAt] gives a zip or another format
+// with random access an [io.ReaderAt] over one encrypted object.
+//
 // The main key is provided by a [KeyProvider] so callers can plug in AWS
 // KMS, HashiCorp Vault, or a static key.
 // [WithoutKey] builds a store without one that deletes and lists objects

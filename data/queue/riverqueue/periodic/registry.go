@@ -2,8 +2,10 @@ package periodic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -122,9 +124,27 @@ func (r *Registry) Task(name string, task Task) {
 }
 
 // Client is a River client that works the registered tasks and the
-// service's own workers.
+// service's own workers, in the default queue and the queues added with
+// [Registry.Queue]. It takes part in leader election: the leader runs the
+// periodic tasks.
 func (r *Registry) Client(pool *pgxpool.Pool, logger *slog.Logger) (*river.Client[pgx.Tx], error) {
 	return river.NewClient(riverpgxv5.New(pool), r.workConfig(logger))
+}
+
+// QueueClient is a River client for a second role that works only the
+// queues added with [Registry.Queue], on the same schema as the role that
+// runs the periodic tasks. It never becomes leader, so it runs no periodic
+// task and none of River's maintenance, which the [Registry.Client] role's
+// leader does; it does not work the default queue, where the periodic and
+// per-organization runs wait; and it fetches only the kinds this registry
+// has workers for, so a job of a kind only another role works stays for
+// that role. Tasks registered with [Registry.Every] are not run by it.
+func (r *Registry) QueueClient(pool *pgxpool.Pool, logger *slog.Logger) (*river.Client[pgx.Tx], error) {
+	c, err := r.queueConfig(logger)
+	if err != nil {
+		return nil, err
+	}
+	return river.NewClient(riverpgxv5.New(pool), c)
 }
 
 // InsertOnly is a River client that enqueues jobs without working them,
@@ -157,6 +177,24 @@ func (r *Registry) workConfig(logger *slog.Logger) *river.Config {
 	c.PeriodicJobs = r.periodic
 	c.RescueStuckJobsAfter = r.rescueAfter()
 	return c
+}
+
+// ErrNoQueue is returned for a [Registry.QueueClient] of a registry
+// without a queue of its own.
+var ErrNoQueue = errors.New("periodic: a queue client needs a queue added with Queue")
+
+func (r *Registry) queueConfig(logger *slog.Logger) (*river.Config, error) {
+	queues := maps.Clone(r.queues)
+	delete(queues, river.QueueDefault)
+	if len(queues) == 0 {
+		return nil, ErrNoQueue
+	}
+	c := r.config(logger)
+	c.Queues = queues
+	c.LeaderElectionDisabled = true
+	c.FetchOnlyKnownKinds = true
+	c.RescueStuckJobsAfter = r.rescueAfter()
+	return c, nil
 }
 
 func (r *Registry) runTask(ctx context.Context, job *river.Job[periodicArgs]) error {

@@ -132,11 +132,11 @@ row you start from:
 | Bound work at once per key across instances (leases in Redis) | `data/lock/redislock.Slots` (`TryAcquire(ctx, key)` returns `release, ok, err`) | [redis](docs/ai/redis.md) |
 | Composable lifecycle | `runtime/lifecycle` (Runner, Component) | [utilities](docs/ai/utilities.md) |
 | Typed context keys | `core/contextutil` | [utilities](docs/ai/utilities.md) |
-| Struct-tag config loading | `core/config` | [bootstrap](docs/ai/bootstrap.md) |
+| Struct-tag config loading; settings read one by one with every error reported at once | `core/config` (`Load`; `Parser` with `Int`, `Bool`, `Float64`, `PositiveInt` and `Fail(err)` for the caller's own checks, then `Err`) | [bootstrap](docs/ai/bootstrap.md) |
 | Explicit middleware chains | `httpx/middleware/stack` (Chain) | [http](docs/ai/http.md) |
-| Store/retrieve files | `infra/storage` + backend (s3/azure/gcs/sftp/local) | [storage](docs/ai/storage.md) |
+| Store/retrieve files; read part of one at any offset (a zip as one object) | `infra/storage` + backend (s3/azure/gcs/sftp/local); `AsRangeReader` (`GetRange` on s3/local/mem, the hooks decorator and the encryption wrapper), `OpenReaderAt` for an `io.ReaderAt` pinned to the version it opened | [storage](docs/ai/storage.md) |
 | Multi-disk file storage | `infra/storage` (Manager) | [storage](docs/ai/storage.md) |
-| Encrypt files at rest (streaming, any size; truncation, reordering and tampering fail with `ErrInvalidCiphertext`); delete and list them without the key (`WithoutKey`) | `infra/storage/encryption` | [storage](docs/ai/storage.md) |
+| Encrypt files at rest (streaming, any size; truncation, reordering and tampering fail with `ErrInvalidCiphertext`); read a range of one, decrypting only its segments (`GetRange`); delete and list them without the key (`WithoutKey`) | `infra/storage/encryption` | [storage](docs/ai/storage.md) |
 | Scan uploaded files for malware | `infra/storage/storagehttp/uploadsec` + `infra/storage/storagehttp/uploadsec/clamav` | [storage](docs/ai/storage.md) |
 | Publish/consume AMQP messages | `infra/messaging/amqpbackend` (Publisher, Consumer) | [messaging](docs/ai/messaging.md) |
 | Publish/consume Kafka messages | `infra/messaging/kafkabackend` (Publisher, Subscriber) | [messaging](docs/ai/messaging.md) |
@@ -159,7 +159,7 @@ row you start from:
 | Verify JWTs (JWKS) | `security/jwtutil` | [security](docs/ai/security.md) |
 | Revoke JWTs after logout | `security/jwtutil/revocation` | [security](docs/ai/security.md) |
 | OAuth2 / OIDC relying-party client (login via Auth0 / Keycloak / Cognito / Google / Okta) | `app/oidc` + `auth/oauth2/redis` for multi-replica browser sessions (PKCE, state/nonce CSRF guards, `/oauth/*` routes); use raw `auth/oauth2` for custom mounts; `auth/oauth2.Flow` when the application keeps its own sessions or configures providers at runtime; `auth/oauth2/oauth2test` as a local provider in tests | [security](docs/ai/security.md) |
-| SAML 2.0 sign-in as the service provider (identity providers configured at runtime, the application keeps its own sessions) | `auth/saml.Flow` (`Start`, `Finish`) + `auth/saml/cache.New` over `data/cache/rediscache` for several replicas; `Metadata` / `ParseIdPMetadata`; `auth/saml/samltest` as a local identity provider in tests | [security](docs/ai/security.md) |
+| SAML 2.0 sign-in as the service provider (identity providers configured at runtime, the application keeps its own sessions) | `auth/saml.Flow` (`Start`, `Finish`) + `auth/saml/cache.New` over `data/cache/rediscache` for several replicas; `Metadata` (the service provider's side alone, published before the identity provider is set up) / `ParseIdPMetadata`; `auth/saml/samltest` as a local identity provider in tests | [security](docs/ai/security.md) |
 | Call a third party's API as its OAuth client (MCP servers, meeting tools): code flow with PKCE, resource indicator, RFC 9207 issuer check, refresh under the caller's lock | `auth/oauth2.Connector` (`Start(ctx, ConnectStart{Provider, Binding, Data})`, `Finish(ctx, binding, AnswerFrom(query), resolver)`, `Fresh(ctx, provider, current, TokenStore)`) | [security](docs/ai/security.md) |
 | Obtain outbound OAuth client-credentials token | `auth/oauth2.NewClientCredentials` (lifecycle component; deadline-safe serialized refresh + health/metrics) | [security](docs/ai/security.md) |
 | Read the canonical authenticated principal | `security/identity` (`FromContext`; mapped verified claims only) | [security](docs/ai/security.md) |
@@ -232,7 +232,7 @@ row you start from:
 | Keep a repository's docs true to its tree in a test | `testing/doctruth` (Run: the package section names only folders that exist and every package; every path the docs cite resolves; other repositories' citations skipped by name. RunHosts: every host the shipped code names is declared, and the docs list each declared host) | — |
 | Keep schema migrations expand-only in a test, with a rollback floor | `testing/expandonly` (PostgreSQL's parser, pg_query, cgo: a goose Up section that drops, renames, retypes or tightens what the previous release uses fails unless the file declares `-- contract: vX.Y.Z <why>`; a `DROP INDEX IF EXISTS` of an index only that file creates passes, so a failed concurrent build is retried; DO blocks through their PL/pgSQL; the floor file holds the newest declared release) | [database](docs/ai/sqldb.md) |
 | NATS JetStream messaging | `infra/messaging/natsbackend` | [messaging](docs/ai/messaging.md) |
-| Postgres-backed durable job queue | `data/queue/riverqueue` | [database](docs/ai/sqldb.md) |
+| Postgres-backed durable job queue; recurring tasks, and a second role that works only its own queues without leading | `data/queue/riverqueue` (`periodic.Registry`: `Client`, `QueueClient`, `InsertOnly`) | [database](docs/ai/sqldb.md) |
 | Leader election | `infra/leaderelection` (`pgadvisory`/`redislock`) | [redis](docs/ai/redis.md) |
 | Run scheduled tasks (cron) | `runtime/cron` (Scheduler) | [utilities](docs/ai/utilities.md) |
 | Persist cron schedules across restarts (operator-editable) | `data/cron/pgstore` (Add/Upsert/Remove/Enable/List + ApplyTo wires enabled records to a runtime/cron.Scheduler given a jobs map) | [database](docs/ai/sqldb.md) |

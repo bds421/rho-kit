@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.65.0 — unreleased
+
+No breaking changes.
+
+### core/config
+
+- **feat: `Parser.PositiveInt` and `Parser.Fail`.** `PositiveInt(name,
+  fallback)` collects an error for a value that is not a whole number above
+  zero and returns the fallback for it; `Fail(err)` adds an error of the
+  caller's own check (a bound, a range across two settings) to the list
+  `Err` reports.
+
+### auth/saml
+
+- **fix: `Metadata` needs only the service provider's side.** It checks
+  `SPEntityID`, `ACSURL`, `SPKey` and `SPCertificate` and no longer the
+  identity provider's entity ID, SSO URL and certificates, which the
+  metadata does not name, so a service provider publishes it before its
+  identity provider is set up. `Flow.Start` and `Flow.Finish` check the
+  whole `Config` as before.
+
+### data/queue/riverqueue
+
+- **feat: `periodic.Registry.QueueClient`, a worker client that never
+  leads.** It works only the queues added with `Queue`, without leader
+  election (so without the periodic tasks and River's maintenance), without
+  the default queue and with `FetchOnlyKnownKinds`, for a second role on
+  the same schema; a registry without a queue returns `ErrNoQueue`.
+
+### infra/storage, infra/storage/s3backend, infra/storage/encryption
+
+- **feat: ranged reads.** `storage.RangeReader` (`GetRange(ctx, key,
+  storage.Range{Offset, Length, IfMatch})`, found with `AsRangeReader`) reads
+  part of an object; `localbackend` (an ETag from device, inode, size and
+  modification time), `membackend` and `s3backend` (an HTTP Range with
+  If-Match, the size from Content-Range, an endpoint that ignores the range
+  fails) implement it. An offset past the end fails with
+  `ErrInvalidRange`, an `IfMatch` of another version with `ErrObjectChanged`.
+  `WithHooks` implements it itself: the key is validated and `AfterGet` fires.
+  `storage.OpenReaderAt` gives an `io.ReaderAt` in 1 MiB blocks for formats
+  with random access, such as a zip kept as one object, and pins the version
+  it opened, so a replaced object fails rather than mixing versions.
+  `encryption`'s `GetRange` reads the header and only the 64 KiB segments a
+  range falls in and authenticates each; a changed, moved, reordered or
+  cut-off segment fails with `ErrInvalidCiphertext`, its ETag names the
+  version by the header, and `OpenReaderAt` authenticates the size by reading
+  the last block at open.
+
 ## v2.64.0 — 2026-11-29
 
 Every workspace module is released at v2.64.0 (`release/v2.64.0`). No breaking changes.

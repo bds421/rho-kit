@@ -27,6 +27,14 @@ a stricter limit. `riverqueue.NewEnvelopeWorker` validates stored envelopes
 again before dispatch; use `riverqueue.WithWorkerMaxPayloadBytes` only when the
 worker-side cap must differ from the publisher cap.
 
+`data/queue/riverqueue/periodic` runs a service's recurring tasks on River.
+Its `Registry` builds three clients on one schema: `Client` works the
+default queue and the `Queue`s and takes part in leader election (the
+leader runs the periodic tasks); `QueueClient` is for a second role that
+works only its `Queue`s, never leads, never takes the default queue and
+fetches only the kinds it has workers for; `InsertOnly` enqueues without
+working.
+
 ## Quick Start
 
 ```go

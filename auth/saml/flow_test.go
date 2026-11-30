@@ -87,6 +87,13 @@ func (h *harness) start() signIn {
 	return signIn{req: req, cookie: cookies[0]}
 }
 
+// startWith is the error of starting a sign-in with cfg.
+func (h *harness) startWith(cfg saml.Config) error {
+	_, err := h.flow.Start(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://sp.example.com/sign-in", nil),
+		saml.StartRequest{Config: cfg, Key: "p1"})
+	return err
+}
+
 func (h *harness) answer(s signIn) samltest.Answer {
 	return h.idp.Answer(s.req, spEntityID, h.now)
 }

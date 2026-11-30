@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 )
@@ -129,9 +130,54 @@ func TestAnAddedWorkersTimeoutCountsForTheRescue(t *testing.T) {
 func TestNoClientReindexes(t *testing.T) {
 	r := newRegistry(1)
 	now := time.Now()
-	for name, c := range map[string]*river.Config{"worker": r.workConfig(nil), "insert-only": r.config(nil)} {
+	r.Queue("imports", 1)
+	queue, err := r.queueConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*river.Config{"worker": r.workConfig(nil), "insert-only": r.config(nil), "queue": queue} {
 		if c.ReindexerSchedule == nil || c.ReindexerSchedule.Next(now).Before(now.AddDate(100, 0, 0)) {
 			t.Errorf("the %s client reindexes", name)
 		}
+	}
+}
+
+// A queue client works its own queues only: never the default queue the
+// periodic runs wait in, never as leader (which would run the periodic
+// tasks), and only the kinds it has workers for.
+func TestAQueueClientWorksItsQueuesOnlyAndNeverLeads(t *testing.T) {
+	r := newRegistry(1)
+	r.Every("cleanup", time.Hour, func(context.Context) error { return nil })
+	if _, err := r.queueConfig(nil); !errors.Is(err, ErrNoQueue) {
+		t.Fatalf("without a queue: %v", err)
+	}
+	r.Queue("imports", 3)
+	AddWorker(r, slowWorker{})
+	c, err := r.queueConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Queues) != 1 || c.Queues["imports"].MaxWorkers != 3 {
+		t.Errorf("queues %+v", c.Queues)
+	}
+	if !c.LeaderElectionDisabled || !c.FetchOnlyKnownKinds || len(c.PeriodicJobs) != 0 {
+		t.Errorf("leader election disabled %t, only known kinds %t, periodic jobs %d",
+			c.LeaderElectionDisabled, c.FetchOnlyKnownKinds, len(c.PeriodicJobs))
+	}
+	if c.RescueStuckJobsAfter != 11*time.Minute || c.Schema != "river" || c.Workers != r.workers {
+		t.Errorf("rescue after %s, schema %q", c.RescueStuckJobsAfter, c.Schema)
+	}
+	if _, ok := r.queues[river.QueueDefault]; !ok {
+		t.Error("the leading client lost the default queue")
+	}
+
+	// River accepts the configuration; the pool connects only when used.
+	pool, err := pgxpool.New(t.Context(), "postgres://jobs@example.invalid/jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := r.QueueClient(pool, slog.New(slog.DiscardHandler)); err != nil {
+		t.Errorf("River refused the queue client: %v", err)
 	}
 }

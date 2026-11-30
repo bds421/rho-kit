@@ -104,8 +104,10 @@ func (e *EncryptedStorage) Close() error {
 //
 // The returned value always implements [storage.Copier] (via internal
 // Get+Put — backend Copier is bypassed because the object key is bound to
-// the storage key). It implements [storage.Lister] only when the
-// underlying backend supports listing. It deliberately does NOT implement
+// the storage key) and [storage.RangeReader] (segments decrypted from
+// the backend's ranged reads; [storage.ErrRangeUnavailable] over a backend
+// without them). It implements [storage.Lister] only when the underlying
+// backend supports listing. It deliberately does NOT implement
 // [storage.PresignedStore] or [storage.PublicURLer]: those would bypass
 // encryption entirely. Callers should detect support via [storage.AsLister]
 // etc — these helpers honor the opaque-decorator marker on
@@ -217,19 +219,30 @@ func (e *EncryptedStorage) Put(ctx context.Context, key string, r io.Reader, met
 // streamingAEAD derives the streaming cipher from the provider's key and
 // scrubs the provider's copy.
 func (e *EncryptedStorage) streamingAEAD(ctx context.Context) (aeadCipher, error) {
-	keyBytes, err := e.keys.EncryptionKey(ctx)
+	keyBytes, err := e.mainKey(ctx)
 	if err != nil {
-		return nil, storage.WrapSafe("encryption: get key failed", err)
+		return nil, err
 	}
 	defer clear(keyBytes)
-	if len(keyBytes) != keySize {
-		return nil, fmt.Errorf("encryption: key must be %d bytes", keySize)
-	}
 	aead, err := newStreamingAEAD(keyBytes)
 	if err != nil {
 		return nil, redact.WrapError("encryption", err)
 	}
 	return aead, nil
+}
+
+// mainKey is the provider's key, checked for its size; the caller clears
+// it.
+func (e *EncryptedStorage) mainKey(ctx context.Context) ([]byte, error) {
+	keyBytes, err := e.keys.EncryptionKey(ctx)
+	if err != nil {
+		return nil, storage.WrapSafe("encryption: get key failed", err)
+	}
+	if len(keyBytes) != keySize {
+		clear(keyBytes)
+		return nil, fmt.Errorf("encryption: key must be %d bytes", keySize)
+	}
+	return keyBytes, nil
 }
 
 // Get returns a reader that decrypts the stored object while the caller
@@ -239,8 +252,10 @@ func (e *EncryptedStorage) streamingAEAD(ctx context.Context) (aeadCipher, error
 // each of them authentic and in place, so a caller must treat the
 // transfer as failed on any error rather than io.EOF, as with any stream.
 //
-// meta.Size is the plaintext size. Callers MUST Close the reader; it
-// holds the backend's.
+// meta.Size is the plaintext size; meta.ETag is the backend's, of the
+// ciphertext. It is not the version [EncryptedStorage.GetRange] names: a
+// GetRange IfMatch takes the ETag of an earlier GetRange. Callers MUST
+// Close the reader; it holds the backend's.
 func (e *EncryptedStorage) Get(ctx context.Context, key string) (io.ReadCloser, storage.ObjectMeta, error) {
 	return e.getWith(ctx, key, func(ctx context.Context) (io.ReadCloser, storage.ObjectMeta, error) {
 		return e.backend.Get(ctx, key)

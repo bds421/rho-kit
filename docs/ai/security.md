@@ -429,12 +429,14 @@ assertions, single logout and the artifact binding are not supported.
 `auth/saml/cache.New(backend, prefix)` implements both stores on
 `data/cache` (`rediscache` takes requests with GETDEL, Redis 6.2 or later,
 and records replays with SET NX). `saml.Metadata` publishes the SP's
-metadata with the signing certificate only. `saml.ParseIdPMetadata` reads
-one provider's EntityDescriptor and checks neither its signature nor
-validUntil: the metadata must come over a trusted channel (pasted by an
-administrator, or verified https from the provider's host). Tests run
-against `auth/saml/samltest`, a local identity provider that also writes
-the malformed answers.
+metadata with the signing certificate only; it checks only `SPEntityID`,
+`ACSURL`, `SPKey` and `SPCertificate`, so the SP publishes it before its
+identity provider is set up (the provider is configured from it).
+`saml.ParseIdPMetadata` reads one provider's EntityDescriptor and checks
+neither its signature nor validUntil: the metadata must come over a
+trusted channel (pasted by an administrator, or verified https from the
+provider's host). Tests run against `auth/saml/samltest`, a local identity
+provider that also writes the malformed answers.
 
 ```go
 store := samlcache.New(redisCache, "saml:")

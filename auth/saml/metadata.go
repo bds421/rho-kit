@@ -17,13 +17,15 @@ import (
 // metadataValidity is how long published metadata says it holds.
 const metadataValidity = 7 * 24 * time.Hour
 
-// Metadata is the service provider's metadata for cfg's identity provider,
-// to import there: its entity ID, the ACS (HTTP-POST), the NameID format,
-// the signing certificate, and AuthnRequestsSigned and
+// Metadata is the service provider's metadata in cfg, for its identity
+// provider to import: its entity ID, the ACS (HTTP-POST), the NameID
+// format, the signing certificate, and AuthnRequestsSigned and
 // WantAssertionsSigned. It offers no encryption key, as encrypted
-// assertions are refused.
+// assertions are refused. Only the service provider's side is checked
+// (SPEntityID, ACSURL, SPKey, SPCertificate): the identity provider is set
+// up with this metadata, so its own fields may still be empty.
 func Metadata(cfg Config, now time.Time) ([]byte, error) {
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validateSP(); err != nil {
 		return nil, err
 	}
 	ed := types.EntityDescriptor{

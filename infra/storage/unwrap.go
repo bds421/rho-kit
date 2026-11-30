@@ -11,17 +11,15 @@ type Unwrapper interface {
 	Unwrap() Storage
 }
 
-// OpaqueDecorator is implemented by semantic decorators (encryption, retry,
-// circuit breaker) that must NOT be bypassed by capability discovery via
-// [AsLister]/[AsCopier]/[AsPresigned]/[AsPublicURLer].
+// OpaqueDecorator is implemented by semantic decorators (encryption) that
+// must NOT be bypassed by capability discovery via [AsLister], [AsCopier],
+// [AsPresigned], [AsPublicURLer] or [AsRangeReader].
 //
 // Why this exists: a decorator like encryption sits between callers and the
 // backend to enforce a semantic contract (data at rest is ciphertext). If the
 // As* helpers walked past the decorator to find the raw backend's presigner,
 // callers would receive a presigned URL that uploads plaintext directly to
-// the bucket — silently bypassing encryption. Same hazard for retry/circuit
-// breaker: an open circuit must block optional ops, not just the four core
-// ones.
+// the bucket — silently bypassing encryption.
 //
 // Contract: when As* encounters a node that implements OpaqueDecorator and
 // does NOT itself implement the requested optional capability, As* returns
