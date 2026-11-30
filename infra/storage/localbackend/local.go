@@ -228,7 +228,7 @@ func (b *Backend) openDestDir(root *os.Root, dir string) (*os.Root, error) {
 // existing file. It returns the file's name (relative to dirRoot) and handle.
 func createTempIn(dirRoot *os.Root) (string, *os.File, error) {
 	for range 1000 {
-		name := ".tmp-" + nextTempSuffix()
+		name := tempPrefix + nextTempSuffix()
 		f, err := dirRoot.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			return name, f, nil

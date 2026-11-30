@@ -178,7 +178,7 @@ func walkFailure(d fs.DirEntry, walkErr error, yield func(storage.ObjectInfo, er
 // fs.WalkDir over the os.Root FS yields root-relative slash paths, which are
 // exactly storage keys.
 func listedObject(p string, d fs.DirEntry, prefix, startAfter string) (storage.ObjectInfo, bool, error) {
-	if d.IsDir() || strings.HasPrefix(d.Name(), ".tmp-") {
+	if d.IsDir() || isTempName(d.Name()) {
 		return storage.ObjectInfo{}, false, nil
 	}
 	if prefix != "" && !strings.HasPrefix(p, prefix) {
