@@ -1,4 +1,4 @@
-//go:build integration && minio
+//go:build integration && s3
 
 package storagetest
 
@@ -19,11 +19,11 @@ import (
 	"github.com/bds421/rho-kit/infra/v2/storage"
 )
 
-func TestS3MultipartConformanceAgainstMinIO(t *testing.T) {
+func TestS3MultipartConformance(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cfg := NewS3Bucket(t, StartMinIO(t, "rho-kit-multipart"))
+	cfg := NewS3Bucket(t, StartSeaweedFS(t, "rho-kit-multipart"))
 	backend, err := s3backend.NewContext(ctx, cfg)
 	require.NoError(t, err)
 	runS3MultipartConformance(t, ctx, backend, "tenant/staging/item")

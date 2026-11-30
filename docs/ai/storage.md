@@ -325,8 +325,8 @@ err := storagehttp.ServeFile(w, r, backend, key, storagehttp.ServeOptions{
 
 ## Environment Variables
 
-The integration suite always supports Docker MinIO under the `integration`
-build tag. Set `RHO_KIT_TEST_AWS_S3_REGION` and
+The S3 conformance tests run against a SeaweedFS container under the
+`integration` and `s3` build tags. Set `RHO_KIT_TEST_AWS_S3_REGION` and
 `RHO_KIT_TEST_AWS_S3_BUCKET` (and optionally
 `RHO_KIT_TEST_AWS_S3_PREFIX`) to run the same multipart contract against an
 existing AWS bucket via the default credential chain.

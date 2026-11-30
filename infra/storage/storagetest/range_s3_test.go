@@ -1,4 +1,4 @@
-//go:build integration && minio
+//go:build integration && s3
 
 package storagetest
 
@@ -27,7 +27,7 @@ import (
 func TestS3RangedReadsOfAnEncryptedArchive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	backend, err := s3backend.NewContext(ctx, StartMinIO(t, "rho-kit-range"))
+	backend, err := s3backend.NewContext(ctx, StartSeaweedFS(t, "rho-kit-range"))
 	require.NoError(t, err)
 
 	require.NoError(t, backend.Put(ctx, "plain", bytes.NewReader([]byte("0123456789")), storage.ObjectMeta{Size: 10}))

@@ -2,7 +2,8 @@
 
 ## v2.65.0 — unreleased
 
-No breaking changes.
+No breaking changes outside the integration test helpers
+(`storagetest.StartMinIO` is now `StartSeaweedFS`).
 
 ### core/config
 
@@ -47,6 +48,13 @@ No breaking changes.
   cut-off segment fails with `ErrInvalidCiphertext`, its ETag names the
   version by the header, and `OpenReaderAt` authenticates the size by reading
   the last block at open.
+
+### infra/storage/storagetest
+
+- **test: the S3 conformance tests run on SeaweedFS.** MinIO no longer
+  publishes its server images, so `StartMinIO` is replaced by
+  `StartSeaweedFS` (an image pinned by digest), and the build tag `minio`
+  by `s3`.
 
 ## v2.64.0 — 2026-11-29
 

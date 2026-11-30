@@ -51,11 +51,11 @@ vulncheck:
 	done
 
 ## vet-tags: Compile every module, tests included, under every build tag the repo uses
-# (authtest, integration, minio, nativepostgres); lint and test leave those files out.
+# (authtest, integration, s3, nativepostgres); lint and test leave those files out.
 vet-tags:
 	@for dir in $(WORKSPACE_MODULES); do \
 		echo "==> Vetting $$dir with build tags"; \
-		(cd $$dir && go vet -tags authtest,integration,minio,nativepostgres ./...) || exit 1; \
+		(cd $$dir && go vet -tags authtest,integration,s3,nativepostgres ./...) || exit 1; \
 	done
 
 ## test: Run all tests (all workspace modules), after vet-tags

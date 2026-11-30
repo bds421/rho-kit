@@ -1,4 +1,4 @@
-//go:build integration && minio
+//go:build integration && s3
 
 package storagetest
 
@@ -15,13 +15,12 @@ import (
 	"github.com/bds421/rho-kit/infra/v2/storage"
 )
 
-func TestS3PutLargerThanMinIOStreamingChunkLimit(t *testing.T) {
+func TestS3PutLargerThanAStreamingChunk(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	// This is the compatibility boundary that rejected the AWS SDK's optional
-	// aws-chunked checksum stream with "chunk too big" for a 24 MiB lineage
-	// object in a real downstream execution.
-	config := NewS3Bucket(t, startMinIO(t, "rho-kit-large-put", "minio/minio:RELEASE.2025-04-22T22-12-26Z"))
+	// A 24 MiB object: S3-compatible servers have refused the AWS SDK's
+	// optional aws-chunked checksum stream at this size ("chunk too big").
+	config := NewS3Bucket(t, StartSeaweedFS(t, "rho-kit-large-put"))
 	backend, err := s3backend.NewContext(ctx, config)
 	require.NoError(t, err)
 
