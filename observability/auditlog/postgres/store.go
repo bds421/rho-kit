@@ -53,6 +53,8 @@ type Store struct {
 	// events and retention are the tables, schema-qualified by WithSchema;
 	// empty, the statements name them as written.
 	events, retention string
+	// onAppend runs in each append's transaction (WithAppendHook).
+	onAppend AppendHook
 }
 
 // DefaultLockTimeout is how long an append waits for the chain lock.
@@ -104,6 +106,9 @@ func New(pool *pgxpool.Pool, opts ...Option) *Store {
 // another isolation level is refused. The chain lock is then held until
 // the caller's transaction ends, so the append must be its last statement
 // before COMMIT; a failed append aborts it.
+//
+// A hook set with [WithAppendHook] runs after the insert, in the same
+// transaction.
 func (s *Store) AppendChained(ctx context.Context, build func(head auditlog.Event) (auditlog.Event, error)) error {
 	if s == nil || s.pool == nil {
 		return errors.New("auditlog/postgres: store not initialized")
@@ -190,7 +195,16 @@ func (s *Store) appendLocked(ctx context.Context, tx pgx.Tx, build func(head aud
 	if err := auditlog.ValidateEvent(event); err != nil {
 		return err
 	}
-	return s.insertEvent(ctx, tx, event)
+	if err := s.insertEvent(ctx, tx, event); err != nil {
+		return err
+	}
+	if s.onAppend == nil {
+		return nil
+	}
+	if err := s.onAppend(ctx, tx, event); err != nil {
+		return fmt.Errorf("auditlog/postgres: append hook: %w", err)
+	}
+	return nil
 }
 
 // Query implements the [auditlog.Store] contract: returns events

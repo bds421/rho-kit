@@ -2,6 +2,16 @@
 
 ## v2.67.0 — unreleased
 
+### observability/auditlog/postgres
+
+- **feat: `WithAppendHook` runs in each append's transaction.** The hook
+  gets the transaction and the appended event after the insert and before
+  the commit, in the Store's own transaction and in one joined with
+  `WithTx`, rotation markers included. What it writes there, such as an
+  outbox row that tells the readers of the log, commits or rolls back with
+  the entry; before, it needed a second transaction, and a crash between
+  the two lost it. Its error fails the append.
+
 ### auth/oauth2
 
 - **feat: `Provider.AuthParams` adds parameters to the authorization
