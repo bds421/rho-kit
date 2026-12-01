@@ -126,7 +126,9 @@ or UserInfo without re-discovering endpoints.
   `NewConnector(stateStore, opts...)`. `Connector.Start(ctx,
   ConnectStart{Provider, Binding, Data})` stores state and PKCE verifier
   with the caller key `Binding` (user and session) and returns the
-  authorization URL (S256 challenge, scopes, RFC 8707 `resource`).
+  authorization URL (S256 challenge, scopes, RFC 8707 `resource`, and
+  `Provider.AuthParams` such as `access_type=offline`; one that names a
+  parameter of the flow itself is refused).
   `Connector.Finish(ctx, binding, AnswerFrom(query), resolver)` takes the
   state once, refuses another binding (`ErrStateMismatch`), an expired or
   unknown state (`ErrStateNotFound`), an error answer (`ErrProviderError`)
@@ -136,7 +138,7 @@ or UserInfo without re-discovering endpoints.
   verifier and resource and returns `Connected{Data, Token}`
   (`ErrCodeExchange`; bearer tokens only). The `ProviderResolver` rebuilds
   the `Provider{Issuer, IssParameter, AuthURL, TokenURL, ClientID,
-  ClientSecret, AuthStyle, RedirectURL, Scopes, Resource}` from `Data`, so
+  ClientSecret, AuthStyle, RedirectURL, Scopes, Resource, AuthParams}` from `Data`, so
   endpoints found by discovery and secrets looked up again work.
   `Connector.Fresh(ctx, provider, current, tokenStore)` refreshes a token
   that `Connector.Stale` (refresh token, expiry within

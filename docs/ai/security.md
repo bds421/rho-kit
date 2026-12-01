@@ -450,7 +450,8 @@ An application that calls a third party's API on a person's behalf (an MCP
 server, a meeting tool) is that party's OAuth client, not a relying party:
 `oauth2.Connector` runs the code flow with PKCE (S256) and the resource
 indicator (RFC 8707) without OpenID Connect. `Start` takes the `Provider`
-(endpoints from discovery or configuration), a caller key (`Binding`, such
+(endpoints from discovery or configuration, and `AuthParams` the server
+needs in the authorization request, such as `access_type=offline`), a caller key (`Binding`, such
 as user and session) and the caller's `Data`; `Finish` takes the state once,
 refuses another binding and an answer of another issuer (RFC 9207), and
 exchanges the code. The caller seals the returned tokens with

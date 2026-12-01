@@ -350,3 +350,31 @@ func TestConnector_FreshRefusalIsAFinal4xx(t *testing.T) {
 		})
 	}
 }
+
+func TestConnector_AuthParamsJoinTheAuthorizationRequest(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "", flowCallback)
+	c := newConnector(t, iss)
+	p := connectorProvider(iss, "")
+	p.AuthParams = url.Values{"access_type": {"offline"}, "prompt": {"consent"}}
+
+	asked, answer := connectorAnswer(t, iss, c, p)
+	q := asked.Query()
+	assert.Equal(t, "offline", q.Get("access_type"))
+	assert.Equal(t, "consent", q.Get("prompt"))
+	assert.Equal(t, "S256", q.Get("code_challenge_method"))
+	assert.Equal(t, iss.URL()+"/authorize", asked.Scheme+"://"+asked.Host+asked.Path)
+
+	_, err := c.Finish(t.Context(), "user-1/session-1", answer, resolveTo(p))
+	require.NoError(t, err)
+}
+
+func TestConnector_AuthParamsCannotReplaceTheFlows(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "", flowCallback)
+	c := newConnector(t, iss)
+	for _, name := range []string{"state", "Code_Challenge", "redirect_uri", "client_id", "response_type", "scope", "resource", "code_challenge_method"} {
+		p := connectorProvider(iss, "")
+		p.AuthParams = url.Values{name: {"x"}}
+		_, err := c.Start(t.Context(), oauth2.ConnectStart{Provider: p, Binding: "user-1/session-1"})
+		assert.Error(t, err, name)
+	}
+}

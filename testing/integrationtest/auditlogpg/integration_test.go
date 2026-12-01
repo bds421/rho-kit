@@ -69,9 +69,9 @@ func openAndMigrate(t *testing.T, dsn string) *pgxpool.Pool {
 	return pool
 }
 
-func newLogger(t *testing.T, pool *pgxpool.Pool) *auditlog.Logger {
+func newLogger(t *testing.T, pool *pgxpool.Pool, opts ...postgresstore.Option) *auditlog.Logger {
 	t.Helper()
-	store := postgresstore.New(pool)
+	store := postgresstore.New(pool, opts...)
 	return auditlog.New(store,
 		auditlog.WithChainKey(testChainKey),
 		auditlog.WithCursorKey(testCursorKey),

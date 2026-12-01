@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,13 +116,50 @@ type Provider struct {
 	// Resource is the resource indicator (RFC 8707) sent with the
 	// authorization, token and refresh requests, when set; MCP requires it.
 	Resource string
+	// AuthParams are further parameters of the authorization request that
+	// the server needs, such as access_type=offline for a refresh token.
+	// They cannot replace the flow's own (response_type, client_id,
+	// redirect_uri, scope, state, code_challenge, code_challenge_method,
+	// resource): a Provider naming one of those is refused.
+	AuthParams url.Values
+}
+
+// flowParams are the authorization request's parameters the Connector
+// sets itself.
+var flowParams = []string{
+	"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource",
 }
 
 func (p Provider) check() error {
 	if p.AuthURL == "" || p.TokenURL == "" || p.ClientID == "" || p.RedirectURL == "" {
 		return errors.New("oauth2: Provider needs AuthURL, TokenURL, ClientID and RedirectURL")
 	}
+	for name := range p.AuthParams {
+		if slices.Contains(flowParams, strings.ToLower(name)) {
+			return fmt.Errorf("oauth2: Provider.AuthParams may not set the flow's %q", name)
+		}
+	}
 	return nil
+}
+
+// authURL is the authorization URL with AuthParams added.
+func (p Provider) authURL(state string, opts ...xoauth2.AuthCodeOption) (string, error) {
+	raw := p.config().AuthCodeURL(state, opts...)
+	if len(p.AuthParams) == 0 {
+		return raw, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("oauth2: authorization URL: %w", err)
+	}
+	q := u.Query()
+	for name, values := range p.AuthParams {
+		for _, v := range values {
+			q.Add(name, v)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }
 
 func (p Provider) config() *xoauth2.Config {
@@ -161,7 +200,8 @@ type ConnectStart struct {
 
 // Start begins a sign-in: it stores state and PKCE verifier with the binding
 // and the data, and returns the authorization URL the browser goes to (the
-// code flow with the S256 challenge, and the resource indicator when set).
+// code flow with the S256 challenge, the resource indicator when set, and
+// the provider's AuthParams).
 func (c *Connector) Start(ctx context.Context, req ConnectStart) (string, error) {
 	if err := req.Provider.check(); err != nil {
 		return "", err
@@ -181,7 +221,7 @@ func (c *Connector) Start(ctx context.Context, req ConnectStart) (string, error)
 		return "", redact.WrapError("oauth2: store state", err)
 	}
 	opts := append([]xoauth2.AuthCodeOption{xoauth2.S256ChallengeOption(verifier)}, req.Provider.resource()...)
-	return req.Provider.config().AuthCodeURL(state, opts...), nil
+	return req.Provider.authURL(state, opts...)
 }
 
 // Answer is what the authorization server sent back to the callback.

@@ -146,6 +146,12 @@ a unique index on `prev_hmac` refuses a fork; its migration stops on a chain
 that already forked. `Log` is best-effort and reports drops through logs,
 `WithDroppedCounter`, and `WithOnDrop`.
 
+To write something with each entry, such as an outbox row that tells the
+readers of the log, pass `postgres.WithAppendHook(func(ctx, tx, event)
+error)`: it runs after the insert in the append's transaction, the Store's
+own or the joined one, so its write commits with the entry; its error fails
+the append.
+
 To keep `audit_log_events` and `audit_log_retention` in a schema of their
 own instead of whatever `search_path` resolves, migrate with
 `postgres.MigrationsInSchema("audit")` (the schema must exist; give

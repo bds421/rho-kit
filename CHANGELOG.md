@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.67.0 — unreleased
+
+### observability/auditlog/postgres
+
+- **feat: `WithAppendHook` runs in each append's transaction.** The hook
+  gets the transaction and the appended event after the insert and before
+  the commit, in the Store's own transaction and in one joined with
+  `WithTx`, rotation markers included. What it writes there, such as an
+  outbox row that tells the readers of the log, commits or rolls back with
+  the entry; before, it needed a second transaction, and a crash between
+  the two lost it. Its error fails the append.
+
+### auth/oauth2
+
+- **feat: `Provider.AuthParams` adds parameters to the authorization
+  request.** Some servers issue a refresh token only when the request asks
+  for offline access (`access_type=offline`), or a new one on a second
+  consent only with `prompt=consent`. `Connector.Start` adds
+  `AuthParams` to the authorization URL, for a fixed provider and one found
+  by discovery alike. A Provider whose `AuthParams` name a parameter of the
+  flow itself (`response_type`, `client_id`, `redirect_uri`, `scope`,
+  `state`, `code_challenge`, `code_challenge_method`, `resource`) is
+  refused by `Start` and `Finish`.
+
 ## v2.66.0 — 2026-11-30
 
 ### infra/storage/localbackend
