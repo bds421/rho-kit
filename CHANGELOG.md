@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.67.0 — unreleased
+## v2.67.0 — 2026-12-01
 
 ### observability/auditlog/postgres
 
