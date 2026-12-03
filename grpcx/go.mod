@@ -7,7 +7,7 @@ require (
 	github.com/bds421/rho-kit/observability/v2 v2.69.0
 	github.com/bds421/rho-kit/resilience/v2 v2.69.0
 	github.com/bds421/rho-kit/security/v2 v2.69.0
-	github.com/lestrrat-go/jwx/v4 v4.6.0
+	github.com/lestrrat-go/jwx/v4 v4.7.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0

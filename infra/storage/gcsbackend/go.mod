@@ -3,14 +3,14 @@ module github.com/bds421/rho-kit/infra/storage/gcsbackend/v2
 go 1.27.4
 
 require (
-	cloud.google.com/go/storage v1.71.0
+	cloud.google.com/go/storage v1.71.1
 	github.com/bds421/rho-kit/core/v2 v2.69.0
 	github.com/bds421/rho-kit/infra/v2 v2.69.0
 	github.com/bds421/rho-kit/observability/v2 v2.69.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.47.0
-	google.golang.org/api v0.316.0
+	google.golang.org/api v0.317.0
 )
 
 require (
