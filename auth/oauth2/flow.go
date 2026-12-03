@@ -44,9 +44,6 @@ type Flow struct {
 	// keyRefetch bounds how often a logout token makes the provider's keys
 	// be fetched again (WithFlowKeyRefetchInterval).
 	keyRefetch time.Duration
-	// userInfo asks the provider's userinfo endpoint once per sign-in
-	// (WithFlowUserInfo).
-	userInfo bool
 
 	mu        sync.Mutex
 	providers map[string]cachedProvider
@@ -85,16 +82,6 @@ func WithFlowCookie(prefix, path string) FlowOption {
 // WithFlowInsecureCookie drops the Secure attribute, for plain-http tests
 // only. It requires a cookie prefix without __Host-.
 func WithFlowInsecureCookie() FlowOption { return func(f *Flow) { f.cookieSecure = false } }
-
-// WithFlowUserInfo makes [Flow.Finish] also ask the provider's userinfo
-// endpoint with the sign-in's access token and return its claims as
-// [Result.UserInfo], for a provider that keeps profile claims such as
-// picture out of its ID tokens. It costs one request per sign-in. The
-// answer is used only when its sub is the ID token's (OpenID Connect Core
-// 1.0 section 5.3.2); a provider without the endpoint, a failed request or
-// another sub leaves UserInfo nil and the sign-in succeeds on the ID
-// token alone.
-func WithFlowUserInfo() FlowOption { return func(f *Flow) { f.userInfo = true } }
 
 // WithFlowClock replaces time.Now, for tests.
 func WithFlowClock(now func() time.Time) FlowOption { return func(f *Flow) { f.now = now } }
@@ -191,7 +178,7 @@ type Result struct {
 	// Claims are the verified ID token's claims.
 	Claims map[string]any
 	// UserInfo are the claims of the provider's userinfo endpoint for the
-	// same subject, with [WithFlowUserInfo]; nil otherwise or when it did
+	// same subject, with [Config.UserInfo]; nil otherwise or when it did
 	// not answer. Claims stay the authority for identity: UserInfo adds
 	// profile data only.
 	UserInfo map[string]any
@@ -375,13 +362,13 @@ func (f *Flow) exchange(ctx context.Context, provider *oidc.Provider, cfg Config
 		Issuer: idToken.Issuer, Subject: idToken.Subject,
 		SID:    stringClaim(claims, "sid"),
 		Claims: claims, AMR: amr, AuthTime: authTime,
-		UserInfo: f.userInfoOf(exchangeCtx, provider, token, idToken.Subject),
+		UserInfo: userInfoOf(exchangeCtx, cfg, provider, token, idToken.Subject),
 	}, nil
 }
 
-// userInfoOf returns the userinfo claims for subject, or nil (WithFlowUserInfo).
-func (f *Flow) userInfoOf(ctx context.Context, provider *oidc.Provider, token *xoauth2.Token, subject string) map[string]any {
-	if !f.userInfo || provider.UserInfoEndpoint() == "" {
+// userInfoOf returns the userinfo claims for subject, or nil (Config.UserInfo).
+func userInfoOf(ctx context.Context, cfg Config, provider *oidc.Provider, token *xoauth2.Token, subject string) map[string]any {
+	if !cfg.UserInfo || provider.UserInfoEndpoint() == "" {
 		return nil
 	}
 	info, err := provider.UserInfo(ctx, xoauth2.StaticTokenSource(token))

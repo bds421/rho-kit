@@ -52,6 +52,7 @@ type Issuer struct {
 	// accessTokens are the access tokens issued, the only ones it accepts.
 	userInfo     map[string]any
 	accessTokens map[string]bool
+	userInfoAsks int
 }
 
 type grant struct {
@@ -116,6 +117,7 @@ func (i *Issuer) SetUserInfo(claims map[string]any) {
 
 func (i *Issuer) userinfo(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
+	i.userInfoAsks++
 	claims, known := i.userInfo, i.accessTokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 	i.mu.Unlock()
 	switch {
@@ -126,6 +128,13 @@ func (i *Issuer) userinfo(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, claims)
 	}
+}
+
+// UserInfoAsks is how often the userinfo endpoint was asked.
+func (i *Issuer) UserInfoAsks() int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.userInfoAsks
 }
 
 // SendIssuer makes the provider announce and send the iss parameter of

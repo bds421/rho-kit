@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.69.0 — 2026-12-03
+
+### auth/oauth2
+
+- **change: the userinfo request is chosen per provider, `WithFlowUserInfo()` →
+  `Config.UserInfo`.** A Flow serving several providers asked every
+  provider's userinfo endpoint, sending each the access token, though
+  only some keep profile claims out of their ID tokens. Set
+  `Config{..., UserInfo: true}` for those providers in the resolver's
+  Config instead of the flow option. `oauth2test.Issuer.UserInfoAsks`
+  counts the requests.
+
 ## v2.68.0 — 2026-12-03
 
 ### auth/oauth2

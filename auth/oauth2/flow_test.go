@@ -191,9 +191,9 @@ func TestNewFlow_Options(t *testing.T) {
 	require.Error(t, err)
 }
 
-// With WithFlowUserInfo a sign-in carries the userinfo claims of its own
-// subject; another subject's, a provider without the endpoint and a flow
-// without the option carry none.
+// A provider whose Config asks for userinfo gives a sign-in the claims of
+// its own subject; another subject's and a provider without the endpoint
+// give none, and a Config that does not ask sends no request.
 func TestFlow_UserInfo(t *testing.T) {
 	for name, c := range map[string]struct {
 		option   bool
@@ -209,16 +209,18 @@ func TestFlow_UserInfo(t *testing.T) {
 			iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
 			iss.SetClaims(map[string]any{"sub": "abc", "email": "a@example.com", "email_verified": true})
 			iss.SetUserInfo(c.userInfo)
-			var opts []oauth2.FlowOption
-			if c.option {
-				opts = append(opts, oauth2.WithFlowUserInfo())
-			}
-			flow := newFlow(t, iss, opts...)
+			flow := newFlow(t, iss)
 			cfg := flowConfig(iss, "s3cret")
+			cfg.UserInfo = c.option
 			res, err := flow.Finish(httptest.NewRecorder(), flowSignIn(t, iss, flow, oauth2.StartRequest{Config: cfg, Key: "p1"}), resolverFor(cfg))
 			require.NoError(t, err)
 			assert.Equal(t, "abc", res.Subject)
 			assert.Equal(t, c.want, res.UserInfo["picture"])
+			if !c.option {
+				assert.Zero(t, iss.UserInfoAsks(), "a Config that does not ask sends no request")
+			} else if c.userInfo != nil {
+				assert.Equal(t, 1, iss.UserInfoAsks(), "one request per sign-in")
+			}
 		})
 	}
 }

@@ -29,6 +29,16 @@ type Config struct {
 	// automatically; pass "profile", "email", or provider-specific
 	// scopes as needed.
 	Scopes []string
+	// UserInfo makes [Flow.Finish] also ask this provider's userinfo
+	// endpoint with the sign-in's access token and return its claims as
+	// [Result.UserInfo], for a provider that keeps profile claims such as
+	// picture out of its ID tokens. It costs one request per sign-in, so
+	// set it only for the providers whose profile is needed. The answer is
+	// used only when its sub is the ID token's (OpenID Connect Core 1.0
+	// section 5.3.2); a provider without the endpoint, a failed request or
+	// another sub leaves UserInfo nil and the sign-in succeeds on the ID
+	// token alone. Only [Flow] reads it; [Client] ignores it.
+	UserInfo bool
 }
 
 // Session is the post-authentication state stored per logged-in user.
