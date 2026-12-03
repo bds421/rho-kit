@@ -10,7 +10,7 @@ module github.com/bds421/rho-kit/auth/saml/v2
 go 1.27.4
 
 require (
-	github.com/bds421/rho-kit/data/v2 v2.67.0
+	github.com/bds421/rho-kit/data/v2 v2.68.0
 	github.com/beevik/etree v1.8.1
 	github.com/russellhaering/gosaml2 v0.12.0
 	github.com/russellhaering/goxmldsig v1.6.1
@@ -18,8 +18,8 @@ require (
 )
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.67.0 // indirect
-	github.com/bds421/rho-kit/observability/v2 v2.67.0 // indirect
+	github.com/bds421/rho-kit/core/v2 v2.68.0 // indirect
+	github.com/bds421/rho-kit/observability/v2 v2.68.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dgraph-io/ristretto/v2 v2.4.2 // indirect
