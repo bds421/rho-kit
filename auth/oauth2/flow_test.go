@@ -190,3 +190,35 @@ func TestNewFlow_Options(t *testing.T) {
 	_, err = oauth2.NewFlow(oauth2.NewMemoryStateStore(), nil)
 	require.Error(t, err)
 }
+
+// With WithFlowUserInfo a sign-in carries the userinfo claims of its own
+// subject; another subject's, a provider without the endpoint and a flow
+// without the option carry none.
+func TestFlow_UserInfo(t *testing.T) {
+	for name, c := range map[string]struct {
+		option   bool
+		userInfo map[string]any
+		want     any
+	}{
+		"same subject":    {true, map[string]any{"sub": "abc", "picture": "https://example.com/p.png"}, "https://example.com/p.png"},
+		"another subject": {true, map[string]any{"sub": "xyz", "picture": "https://example.com/p.png"}, nil},
+		"no endpoint":     {true, nil, nil},
+		"not asked":       {false, map[string]any{"sub": "abc", "picture": "https://example.com/p.png"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+			iss.SetClaims(map[string]any{"sub": "abc", "email": "a@example.com", "email_verified": true})
+			iss.SetUserInfo(c.userInfo)
+			var opts []oauth2.FlowOption
+			if c.option {
+				opts = append(opts, oauth2.WithFlowUserInfo())
+			}
+			flow := newFlow(t, iss, opts...)
+			cfg := flowConfig(iss, "s3cret")
+			res, err := flow.Finish(httptest.NewRecorder(), flowSignIn(t, iss, flow, oauth2.StartRequest{Config: cfg, Key: "p1"}), resolverFor(cfg))
+			require.NoError(t, err)
+			assert.Equal(t, "abc", res.Subject)
+			assert.Equal(t, c.want, res.UserInfo["picture"])
+		})
+	}
+}

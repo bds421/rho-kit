@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,10 @@ type Issuer struct {
 	omitRefresh  bool
 	refreshCount int
 	resource     string
+	// userInfo answers the userinfo endpoint, which exists while it is set;
+	// accessTokens are the access tokens issued, the only ones it accepts.
+	userInfo     map[string]any
+	accessTokens map[string]bool
 }
 
 type grant struct {
@@ -71,13 +76,14 @@ func NewIssuer(t testing.TB, clientID, clientSecret string, redirectURIs ...stri
 	iss := &Issuer{
 		key: key, clientID: clientID, clientSecret: clientSecret, redirects: redirectURIs,
 		claims: map[string]any{"sub": "user-1", "email": "user@example.com", "email_verified": true, "name": "Test User"},
-		codes:  make(map[string]grant), refreshes: make(map[string]bool),
+		codes:  make(map[string]grant), refreshes: make(map[string]bool), accessTokens: make(map[string]bool),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", iss.discovery)
 	mux.HandleFunc("GET /jwks", iss.jwks)
 	mux.HandleFunc("GET /authorize", iss.authorize)
 	mux.HandleFunc("POST /token", iss.token)
+	mux.HandleFunc("GET /userinfo", iss.userinfo)
 	iss.server = httptest.NewTLSServer(mux)
 	t.Cleanup(iss.server.Close)
 	return iss
@@ -97,6 +103,29 @@ func (i *Issuer) SetClaims(claims map[string]any) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.claims = maps.Clone(claims)
+}
+
+// SetUserInfo makes the provider announce a userinfo endpoint answering
+// claims to the access tokens it issued, as a provider that keeps some
+// profile claims out of its ID tokens; nil removes the endpoint again.
+func (i *Issuer) SetUserInfo(claims map[string]any) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.userInfo = maps.Clone(claims)
+}
+
+func (i *Issuer) userinfo(w http.ResponseWriter, r *http.Request) {
+	i.mu.Lock()
+	claims, known := i.userInfo, i.accessTokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	i.mu.Unlock()
+	switch {
+	case claims == nil:
+		http.NotFound(w, r)
+	case !known:
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_token"})
+	default:
+		writeJSON(w, http.StatusOK, claims)
+	}
 }
 
 // SendIssuer makes the provider announce and send the iss parameter of
@@ -126,8 +155,9 @@ func (i *Issuer) discovery(w http.ResponseWriter, _ *http.Request) {
 	base := i.server.URL
 	i.mu.Lock()
 	issParameter := i.issParameter
+	userInfo := i.userInfo != nil
 	i.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	doc := map[string]any{
 		"issuer":                                         base,
 		"authorization_endpoint":                         base + "/authorize",
 		"token_endpoint":                                 base + "/token",
@@ -137,7 +167,11 @@ func (i *Issuer) discovery(w http.ResponseWriter, _ *http.Request) {
 		"subject_types_supported":                        []string{"public"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"authorization_response_iss_parameter_supported": issParameter,
-	})
+	}
+	if userInfo {
+		doc["userinfo_endpoint"] = base + "/userinfo"
+	}
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (i *Issuer) jwks(w http.ResponseWriter, _ *http.Request) {
@@ -216,8 +250,12 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 		return
 	}
+	access := rand.Text()
+	i.mu.Lock()
+	i.accessTokens[access] = true
+	i.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": rand.Text(), "token_type": "Bearer", "expires_in": 300, "id_token": idToken,
+		"access_token": access, "token_type": "Bearer", "expires_in": 300, "id_token": idToken,
 		"refresh_token": i.issueRefresh(),
 	})
 }

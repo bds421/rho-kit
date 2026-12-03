@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.68.0 — 2026-12-03
+
+### auth/oauth2
+
+- **feat: `WithFlowUserInfo` returns the userinfo claims of a sign-in.**
+  Some providers keep profile claims such as `picture` out of their ID
+  tokens. With the option, `Flow.Finish` also asks the provider's userinfo
+  endpoint with the sign-in's access token and returns its claims as
+  `Result.UserInfo`, only when their `sub` is the ID token's (OpenID
+  Connect Core 1.0 section 5.3.2). A provider without the endpoint, a
+  failed request or another `sub` leaves `UserInfo` nil, and the sign-in
+  succeeds on the ID token. `Claims` stay the authority for identity.
+  `oauth2test.Issuer.SetUserInfo` serves such an endpoint in tests.
+
 ## v2.67.0 — 2026-12-01
 
 ### observability/auditlog/postgres
