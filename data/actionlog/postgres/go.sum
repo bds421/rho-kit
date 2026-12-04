@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.70.0 h1:doBgY3VfJLSJvt/+Z1tPuAcPnBiFE1TYkI2R1WT4qnA=
-github.com/bds421/rho-kit/core/v2 v2.70.0/go.mod h1:XOnxFqKaT+WcMS07fbrHvTmk6P6Qrb49cqy/55o5AnQ=
-github.com/bds421/rho-kit/data/v2 v2.70.0 h1:eqW0uPHLCcziUQ0WSKXJb1jSHL8shVF1mGJ4LeVRC0I=
-github.com/bds421/rho-kit/data/v2 v2.70.0/go.mod h1:rcPXVPGeOZYG5zaM6sjPQFaaWdgcMT8WCvitZxrJ1jU=
+github.com/bds421/rho-kit/core/v2 v2.71.0 h1:U+LgFj+mCiT7yherjCzWbr067KEIvknStLCYyyprlW8=
+github.com/bds421/rho-kit/core/v2 v2.71.0/go.mod h1:XOnxFqKaT+WcMS07fbrHvTmk6P6Qrb49cqy/55o5AnQ=
+github.com/bds421/rho-kit/data/v2 v2.71.0 h1:+LUzgTgDbybGyjmeB9Psa/C5kIqQ7lLNsxNQq8bE8z0=
+github.com/bds421/rho-kit/data/v2 v2.71.0/go.mod h1:PDGQIclVjpWzsHPCYI1DVEjkOo2hgt3OtqxExPfhBvU=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
