@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/httpx/v2"
@@ -316,6 +317,14 @@ type ListenerProvider interface {
 // the public API (a monitor's certificate, say). Nil keeps the kit TLS.
 type InternalTLSProvider interface {
 	InternalTLS() *tls.Config
+}
+
+// DrainProvider is optionally implemented by the [HTTPConfigProvider]: how
+// long the public server may take to finish its requests on shutdown, in
+// place of its share of the runner's stop timeout ([lifecycle.StopBudget]).
+// Zero keeps the share.
+type DrainProvider interface {
+	DrainTimeout() time.Duration
 }
 
 // BaseModule provides no-op defaults for optional Module methods. Embed it in

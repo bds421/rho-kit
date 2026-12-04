@@ -14,7 +14,8 @@
 ## Key APIs
 
 - `NewRunner(logger, opts...)` — central registry. Add components, then call `Run(ctx)`.
-- `(*Runner).Add(name, component Component)` — registers a `Component` (`Start(ctx) error` + `Stop(ctx) error`).
+- `(*Runner).Add(name, component Component, opts...)` — registers a `Component` (`Start(ctx) error` + `Stop(ctx) error`).
+- `StopBudget(d)` — a component's own stop budget in place of its share; the shutdown's ceiling grows by `d`. For a server that drains long requests.
 - `(*Runner).AddFunc(name, fn)` — convenience for a function-shaped component (wraps as `FuncComponent`).
 - `(*Runner).Run(ctx)` — blocks until SIGINT/SIGTERM or any component exits. Stops everything in reverse registration order with per-component budgets.
 - `WithStopTimeout(d)` — global stop budget. Per-component budget is `max(1s, min(stopTimeout/N, 5s))`.

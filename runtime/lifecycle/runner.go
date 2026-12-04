@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,10 +22,29 @@ const (
 	defaultStopTimeout = 30 * time.Second
 )
 
-// namedComponent pairs a component with a name for logging.
+// namedComponent pairs a component with a name for logging and its own
+// stop budget, if it has one.
 type namedComponent struct {
-	name      string
-	component Component
+	name       string
+	component  Component
+	stopBudget time.Duration
+}
+
+// ComponentOption configures one component registered with [Runner.Add].
+type ComponentOption func(*namedComponent)
+
+// StopBudget gives the component d to stop, in place of its share of the
+// Runner's stop timeout, and extends the shutdown's ceiling by d. Use it
+// for a component whose graceful stop is known to take longer than the
+// others' share, such as an HTTP server draining large uploads: the other
+// components keep their shares, so the budget never starves them.
+//
+// Panics if d is not positive.
+func StopBudget(d time.Duration) ComponentOption {
+	if d <= 0 {
+		panic("lifecycle: StopBudget requires a positive duration")
+	}
+	return func(nc *namedComponent) { nc.stopBudget = d }
 }
 
 // Runner composes multiple components into a single lifecycle.
@@ -59,7 +79,8 @@ type RunnerOption func(*Runner)
 // stopTimeout is still the hard ceiling, after which every remaining Stop
 // observes ctx.Done(). Operators sizing this value should aim for the
 // upper bound on TOTAL graceful shutdown latency, not the maximum any one
-// component can spend.
+// component can spend. A component registered with [StopBudget] gets its
+// own budget instead of a share, and the ceiling grows by that budget.
 func WithStopTimeout(d time.Duration) RunnerOption {
 	if d <= 0 {
 		panic("lifecycle: WithStopTimeout requires a positive duration")
@@ -106,16 +127,24 @@ func NewRunner(logger *slog.Logger, opts ...RunnerOption) *Runner {
 // Add registers a named component. Components are started in registration
 // order but run concurrently.
 //
-// Panics if name is empty or component is nil — invalid lifecycle wiring
-// should fail at registration, not inside a goroutine after Run starts.
-func (r *Runner) Add(name string, c Component) *Runner {
+// Panics if name is empty, component is nil or an option is nil — invalid
+// lifecycle wiring should fail at registration, not inside a goroutine
+// after Run starts.
+func (r *Runner) Add(name string, c Component, opts ...ComponentOption) *Runner {
 	if name == "" {
 		panic("lifecycle: Runner.Add requires a non-empty name")
 	}
 	if c == nil {
 		panic("lifecycle: Runner.Add requires a non-nil component")
 	}
-	r.components = append(r.components, namedComponent{name: name, component: c})
+	nc := namedComponent{name: name, component: c}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("lifecycle: Runner.Add option must not be nil")
+		}
+		opt(&nc)
+	}
+	r.components = append(r.components, nc)
 	return r
 }
 
@@ -338,13 +367,14 @@ func (r *Runner) runBeforeStop(forceCtx context.Context) (err error) {
 // total budget is still bounded by stopTimeout, but the per-step
 // budget is max(perStepMinimum, min(stopTimeout/N, perStepCap)) —
 // every component gets at least perStepMinimum unless the global
-// budget is exhausted.
+// budget is exhausted. A component with its own [StopBudget] gets that
+// budget instead, and the ceiling is stopTimeout plus every such budget.
 //
 // Returns all stop errors joined together.
 func (r *Runner) stopAll(parent context.Context) error {
 	start := time.Now()
 
-	sharedCtx, sharedCancel := context.WithTimeout(parent, r.stopTimeout)
+	sharedCtx, sharedCancel := context.WithTimeout(parent, r.stopCeiling())
 	defer sharedCancel()
 
 	// Per-component budget. The previous formula returned tiny per-step
@@ -383,7 +413,7 @@ func (r *Runner) stopAll(parent context.Context) error {
 				logattr.Component(r.components[i].name))
 			stepCtx, stepCancel = context.WithCancel(sharedCtx)
 		} else {
-			stepCtx, stepCancel = context.WithTimeout(sharedCtx, perStep)
+			stepCtx, stepCancel = context.WithTimeout(sharedCtx, cmp.Or(r.components[i].stopBudget, perStep))
 		}
 		if err := r.stopOne(stepCtx, r.components[i]); err != nil {
 			errs = append(errs, err)
@@ -396,6 +426,16 @@ func (r *Runner) stopAll(parent context.Context) error {
 		slog.Bool("clean", joinedErr == nil),
 	)
 	return joinedErr
+}
+
+// stopCeiling is the hard limit of one shutdown: the shared stop timeout
+// plus the components' own budgets.
+func (r *Runner) stopCeiling() time.Duration {
+	ceiling := r.stopTimeout
+	for _, nc := range r.components {
+		ceiling += nc.stopBudget
+	}
+	return ceiling
 }
 
 // stopOne stops a single component with a timeout derived from the parent

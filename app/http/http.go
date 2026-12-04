@@ -23,6 +23,7 @@
 //	        http.WithCustomReadiness(myHandler),
 //	        http.WithListener(publicListener),          // Unix socket / inherited
 //	        http.WithInternalListener(opsListener),
+//	        http.WithDrainTimeout(30*time.Second),      // long uploads
 //	    )).
 //	    Router(routerFn).
 //	    Run()
@@ -36,6 +37,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/bds421/rho-kit/app/v2"
 	kithttpx "github.com/bds421/rho-kit/httpx/v2"
@@ -68,6 +70,8 @@ type config struct {
 	publicListener   net.Listener
 	internalListener net.Listener
 	internalTLS      *tls.Config
+
+	drainTimeout time.Duration
 }
 
 // WithoutTLS acknowledges that the public HTTP server will run
@@ -245,6 +249,19 @@ func WithInternalTLS(cfg *tls.Config) Option {
 	return func(c *config) { c.internalTLS = cfg }
 }
 
+// WithDrainTimeout gives the public server d to finish its requests on
+// shutdown, in place of its share of the runner's stop timeout (at most
+// five seconds). Use it when a request may take longer than that, such as
+// a large upload; the container's stop timeout must then cover d.
+//
+// Panics if d is not positive.
+func WithDrainTimeout(d time.Duration) Option {
+	if d <= 0 {
+		panic("app/http: WithDrainTimeout requires a positive duration")
+	}
+	return func(c *config) { c.drainTimeout = d }
+}
+
 // Module returns an [app.Module] carrying the HTTP server
 // configuration. The Builder reads the configuration via the
 // [app.HTTPConfigProvider] capability and applies it to the
@@ -296,3 +313,6 @@ func (m *httpModule) CustomReadiness() http.Handler { return m.cfg.customReadine
 func (m *httpModule) PublicListener() net.Listener   { return m.cfg.publicListener }
 func (m *httpModule) InternalListener() net.Listener { return m.cfg.internalListener }
 func (m *httpModule) InternalTLS() *tls.Config       { return m.cfg.internalTLS }
+
+// DrainProvider implementation.
+func (m *httpModule) DrainTimeout() time.Duration { return m.cfg.drainTimeout }

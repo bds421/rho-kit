@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/bds421/rho-kit/httpx/v2"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
@@ -33,6 +34,7 @@ type resolvedHTTPConfig struct {
 	publicListener           net.Listener
 	internalListener         net.Listener
 	internalTLS              *tls.Config
+	drainTimeout             time.Duration
 }
 
 // resolveHTTPConfig walks the module list looking for the single
@@ -77,7 +79,12 @@ func resolveHTTPConfig(modules []Module) resolvedHTTPConfig {
 	if tp, ok := provider.(InternalTLSProvider); ok {
 		internalTLS = tp.InternalTLS()
 	}
+	var drain time.Duration
+	if dp, ok := provider.(DrainProvider); ok {
+		drain = dp.DrainTimeout()
+	}
 	return resolvedHTTPConfig{
+		drainTimeout:             drain,
 		publicListener:           public,
 		internalListener:         internal,
 		internalTLS:              internalTLS,

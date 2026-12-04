@@ -5,6 +5,7 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,4 +125,11 @@ func TestWithCustomReadiness_PanicsOnNil(t *testing.T) {
 	assert.PanicsWithValue(t, "app/http: WithCustomReadiness requires a non-nil handler", func() {
 		WithCustomReadiness(nil)
 	})
+}
+
+func TestModule_WithDrainTimeout(t *testing.T) {
+	assert.Zero(t, Module().(app.DrainProvider).DrainTimeout())
+	p := Module(WithDrainTimeout(30 * time.Second)).(app.DrainProvider)
+	assert.Equal(t, 30*time.Second, p.DrainTimeout())
+	assert.Panics(t, func() { WithDrainTimeout(0) })
 }

@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.70.0 — unreleased
+
+### runtime/lifecycle, app, app/http
+
+- **feat: a component's own stop budget.** `Runner.Add` takes
+  `ComponentOption`s; `StopBudget(d)` gives that component `d` to stop
+  in place of its share of the stop timeout (at most five seconds) and
+  extends the shutdown's ceiling by `d`, so the other components keep
+  their shares. `app/http.WithDrainTimeout(d)` gives the public server such
+  a budget (through the new optional `app.DrainProvider`), for requests
+  that take longer to finish than the share, such as large uploads. The
+  container's stop timeout must cover the stop timeout plus `d`.
+
 ## v2.69.0 — 2026-12-03
 
 ### auth/oauth2

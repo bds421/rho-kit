@@ -394,5 +394,9 @@ func (r *appRun) addPublicServer(handler http.Handler) {
 		srvOpts = append(srvOpts, httpx.WithTLSConfig(r.serverTLS))
 	}
 	srv := httpx.NewServer(listenAddr(r.b.cfg.Server.Addr(), r.httpCfg.publicListener), handler, srvOpts...)
-	r.runner.Add("public-server", serverComponent(srv, r.httpCfg.publicListener))
+	var stopOpts []lifecycle.ComponentOption
+	if r.httpCfg.drainTimeout > 0 {
+		stopOpts = append(stopOpts, lifecycle.StopBudget(r.httpCfg.drainTimeout))
+	}
+	r.runner.Add("public-server", serverComponent(srv, r.httpCfg.publicListener), stopOpts...)
 }

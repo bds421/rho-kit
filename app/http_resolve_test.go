@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -49,4 +50,20 @@ func TestBuilder_PanicsOnTwoHTTPConfigProviders(t *testing.T) {
 			WithoutRateLimit().
 			Validate()
 	})
+}
+
+type drainingHTTPConfig struct {
+	stubHTTPConfig
+	drain time.Duration
+}
+
+func (d *drainingHTTPConfig) DrainTimeout() time.Duration { return d.drain }
+
+// TestResolveHTTPConfig_DrainTimeout threads a provider's drain timeout to
+// the public server's stop budget.
+func TestResolveHTTPConfig_DrainTimeout(t *testing.T) {
+	got := resolveHTTPConfig([]Module{
+		&drainingHTTPConfig{stubHTTPConfig: stubHTTPConfig{BaseModule: NewBaseModule("http")}, drain: 30 * time.Second},
+	})
+	assert.Equal(t, 30*time.Second, got.drainTimeout)
 }
