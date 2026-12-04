@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.71.0 — 2026-12-04
 
 ### httpx/middleware/ratelimit, app/ratelimit
 
