@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.70.0 — unreleased
+## v2.70.0 — 2026-12-04
 
 ### runtime/lifecycle, app, app/http
 
