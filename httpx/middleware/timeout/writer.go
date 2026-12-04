@@ -41,6 +41,7 @@ type timeoutWriter struct {
 	flushWarned bool
 	overflowed  bool // response is invalid even if the handler ignores Write errors
 	head        bool // an error response to HEAD must not include a body
+	http1       bool // the request owns its connection, so a broken read may close it
 
 	maxBuffer int          // per-instance cap; 0 falls back to defaultMaxBufferSize
 	logger    *slog.Logger // configured logger; nil falls back to slog.Default
@@ -307,9 +308,11 @@ func (tw *timeoutWriter) writeError(f failure) {
 	} else {
 		tw.w.Header().Set("Content-Type", "application/json")
 	}
-	if f == bodyReadTimedOut {
+	if f == bodyReadTimedOut && tw.http1 {
 		// The connection's read side is broken; net/http closes it after
-		// this response, and the header tells the client so.
+		// this response, and the header tells the client so. On HTTP/2
+		// net/http turns the header into a GOAWAY of the shared connection,
+		// which would end every other stream a proxy multiplexes on it.
 		tw.w.Header().Set("Connection", "close")
 	}
 	tw.w.WriteHeader(f.status())

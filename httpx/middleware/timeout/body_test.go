@@ -107,6 +107,28 @@ func TestTimeout_ExpiredReadWithoutCancelIsAnswered408(t *testing.T) {
 	}
 }
 
+func TestTimeout_ExpiredReadClosesOnlyAnHTTP1Connection(t *testing.T) {
+	handler := Timeout(5 * time.Second)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+	}))
+	for _, tc := range []struct {
+		proto     int
+		wantClose bool
+	}{{proto: 1, wantClose: true}, {proto: 2, wantClose: false}} {
+		req := httptest.NewRequest(http.MethodPost, "/events", nil)
+		req.ProtoMajor = tc.proto
+		req.Body = expiredBody{}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestTimeout {
+			t.Fatalf("HTTP/%d: status = %d, want 408", tc.proto, rec.Code)
+		}
+		if got := rec.Header().Get("Connection") == "close"; got != tc.wantClose {
+			t.Errorf("HTTP/%d: Connection: close = %v, want %v", tc.proto, got, tc.wantClose)
+		}
+	}
+}
+
 func TestTimeout_ParentCancelWhileHandlerRunsIsAnswered503(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })

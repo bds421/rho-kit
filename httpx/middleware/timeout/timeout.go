@@ -187,6 +187,7 @@ func (cfg *timeoutOptions) serve(w http.ResponseWriter, r *http.Request, next ht
 		maxBuffer: cfg.maxBuffer,
 		logger:    cfg.logger,
 		head:      r.Method == http.MethodHead,
+		http1:     r.ProtoMajor == 1,
 	}
 	go runHandler(next, tw, r, done)
 
