@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### httpx, httpx/middleware/timeout
+
+- **fix: a request cut short is never answered with an empty 200.** When a
+  body read hit the server's read deadline, net/http cancelled the request
+  and the timeout middleware returned without writing, so net/http sent
+  an empty 200 that a client read as success. The middleware now answers
+  a request whose body read ran into a deadline with 408 (`TIMEOUT`,
+  `Connection: close`) unless the handler answered itself, and any other
+  cancellation it sees before the handler finished (client gone, server
+  shutdown) with 503 (`UNAVAILABLE`). The handler timeout stays 503
+  (`TIMEOUT`). It waits up to the post-timeout grace for the handler first.
+- **fix: `NewServer`'s read timeout covers the handler timeout.** The
+  default `ReadTimeout` is 35 s (was 15 s), the stack's 30 s handler
+  timeout plus the 5 s header read, as `WriteTimeout` already was, so a slow
+  body read runs into the handler timeout, not the connection deadline.
+  `WithReadTimeout` sets it; raise it with the handler timeout.
+
 ## v2.71.0 — 2026-12-04
 
 ### httpx/middleware/ratelimit, app/ratelimit

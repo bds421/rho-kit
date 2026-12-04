@@ -2,6 +2,7 @@ package timeout
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,7 +18,7 @@ import (
 var ErrResponseTooLarge = errors.New("timeout: response exceeds buffer limit")
 
 // timeoutWriter buffers the handler's response so we can discard it if the
-// timeout fires first. Only one of writeToReal (success) or writeTimeout
+// timeout fires first. Only one of writeToReal (success) or writeError
 // writes to the real ResponseWriter.
 
 // defaultMaxBufferSize is the default per-request response buffer cap.
@@ -70,7 +71,7 @@ func (tw *timeoutWriter) bufferCap() int {
 // contract that Header/Write/WriteHeader must not be called concurrently
 // from user code). However, the timeout middleware creates concurrency
 // between the handler goroutine and the timeout goroutine. To handle this
-// safely, writeToReal and writeTimeout snapshot the headers under the mutex
+// safely, writeToReal and writeError snapshot the headers under the mutex
 // before accessing them, ensuring no concurrent map read/write.
 func (tw *timeoutWriter) Header() http.Header {
 	return tw.h
@@ -211,7 +212,7 @@ func (tw *timeoutWriter) prepareBufferErrorHeaders() {
 //
 // Returning the raw ResponseWriter would let a handler goroutine reach the
 // real connection via http.ResponseController (Hijack / SetWriteDeadline)
-// while the middleware goroutine may concurrently call writeTimeout on the
+// while the middleware goroutine may concurrently call writeError on the
 // same writer — a data race on net/http response internals. Routes that
 // legitimately hijack or stream (WebSocket, SSE) must bypass the timeout
 // via [WithWebSocketUpgradeBypass] or by not wrapping the route.
@@ -237,9 +238,63 @@ func (tw *timeoutWriter) Flush() {
 	tw.mu.Unlock()
 }
 
-// writeTimeout writes the JSON timeout response if the handler hasn't already
-// written a response.
+// failure is an error response the middleware writes in place of the
+// handler's.
+type failure int
+
+const (
+	// handlerTimedOut: the handler overran the middleware's deadline.
+	handlerTimedOut failure = iota
+	// bodyReadTimedOut: a read of the request body ran into a deadline.
+	bodyReadTimedOut
+	// requestCancelled: the client left or the server is shutting down.
+	requestCancelled
+)
+
+func (f failure) status() int {
+	if f == bodyReadTimedOut {
+		return http.StatusRequestTimeout
+	}
+	return http.StatusServiceUnavailable
+}
+
+// writeBody writes f's JSON body; each is a literal, nothing from the
+// request.
+func (f failure) writeBody(w io.Writer) {
+	switch f {
+	case bodyReadTimedOut:
+		_, _ = io.WriteString(w, `{"error":"request body read timed out","code":"TIMEOUT"}`+"\n")
+	case requestCancelled:
+		_, _ = io.WriteString(w, `{"error":"request cancelled","code":"UNAVAILABLE"}`+"\n")
+	default:
+		_, _ = io.WriteString(w, `{"error":"request timeout","code":"TIMEOUT"}`+"\n")
+	}
+}
+
+// writeTimeout answers 503 when the handler overran the middleware's
+// deadline, unless a response was already written.
 func (tw *timeoutWriter) writeTimeout() {
+	tw.writeError(handlerTimedOut)
+}
+
+// writeUnanswered flushes the finished handler's response, or answers with
+// f when the handler wrote no status. A handler that returns after a
+// failed body read without answering would otherwise leave net/http to
+// send an empty 200.
+func (tw *timeoutWriter) writeUnanswered(f failure) {
+	tw.mu.Lock()
+	answered := tw.wroteHeader || tw.overflowed
+	tw.mu.Unlock()
+	if answered {
+		tw.writeToReal()
+		return
+	}
+	tw.writeError(f)
+}
+
+// writeError writes f as a JSON error response if the handler hasn't
+// already written a response.
+func (tw *timeoutWriter) writeError(f failure) {
 	tw.mu.Lock()
 	defer tw.mu.Unlock()
 	if tw.written {
@@ -252,9 +307,14 @@ func (tw *timeoutWriter) writeTimeout() {
 	} else {
 		tw.w.Header().Set("Content-Type", "application/json")
 	}
-	tw.w.WriteHeader(http.StatusServiceUnavailable)
+	if f == bodyReadTimedOut {
+		// The connection's read side is broken; net/http closes it after
+		// this response, and the header tells the client so.
+		tw.w.Header().Set("Connection", "close")
+	}
+	tw.w.WriteHeader(f.status())
 	if tw.overflowed && tw.head {
 		return
 	}
-	_, _ = tw.w.Write([]byte(`{"error":"request timeout","code":"TIMEOUT"}` + "\n"))
+	f.writeBody(tw.w)
 }

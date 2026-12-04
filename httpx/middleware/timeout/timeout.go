@@ -82,8 +82,10 @@ func WithMaxBufferSize(size int) Option {
 }
 
 // WithPostTimeoutWait sets how long the middleware waits for the handler
-// to observe cancellation after writing the timeout response. The default
-// is 100ms. Set d to 0 to return immediately after the 503 is written.
+// to observe cancellation after writing the timeout response, and how long
+// it waits for the handler of a cancelled request before answering it.
+// The default is 100ms. Set d to 0 to return immediately after the error
+// response is written.
 //
 // Panics if d is negative.
 func WithPostTimeoutWait(d time.Duration) Option {
@@ -120,8 +122,12 @@ func WithLogger(logger *slog.Logger) Option {
 
 // Timeout wraps an http.Handler with a write deadline.
 // Requests exceeding the duration receive a 503 JSON response with the correct
-// Content-Type. WebSocket upgrade requests bypass the timeout since they need
-// long-lived connections.
+// Content-Type. A request cancelled before its handler answered is answered
+// too, never left to net/http's empty 200: 408 when a read of its body ran
+// into a deadline (the server's ReadTimeout cancels the request then), 503
+// when the client left or the server shuts down. A handler that finishes
+// within the post-timeout grace keeps its own answer. WebSocket upgrade
+// requests bypass the timeout since they need long-lived connections.
 //
 // This uses a custom timeout wrapper instead of http.TimeoutHandler because the
 // stdlib always sets Content-Type: text/plain on timeout, which is incorrect for
@@ -171,6 +177,8 @@ func (cfg *timeoutOptions) serve(w http.ResponseWriter, r *http.Request, next ht
 
 	ctx, cancel := context.WithTimeout(r.Context(), d)
 	defer cancel()
+	r = r.WithContext(ctx)
+	body := watchBody(r)
 
 	done := make(chan handlerResult, 1)
 	tw := &timeoutWriter{
@@ -180,7 +188,7 @@ func (cfg *timeoutOptions) serve(w http.ResponseWriter, r *http.Request, next ht
 		logger:    cfg.logger,
 		head:      r.Method == http.MethodHead,
 	}
-	go runHandler(next, tw, r.WithContext(ctx), done)
+	go runHandler(next, tw, r, done)
 
 	select {
 	case result := <-done:
@@ -188,18 +196,21 @@ func (cfg *timeoutOptions) serve(w http.ResponseWriter, r *http.Request, next ht
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			tw.writeTimeout()
 		} else {
-			tw.writeToReal()
+			finishHandled(tw, body)
 		}
 	case <-ctx.Done():
-		// Only emit the TIMEOUT 503 when our deadline fired.
-		// Parent cancellation (client disconnect, server shutdown)
-		// must not be counted/logged as a server timeout.
+		// Only emit the TIMEOUT 503 when our deadline fired. Parent
+		// cancellation (a failed body read, the client leaving, server
+		// shutdown) is not a handler timeout, but it is still answered:
+		// returning without a response makes net/http send an empty 200.
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			cfg.finishCancelled(tw, done)
+			cfg.finishCancelled(tw, done, body)
 			return
 		}
 		tw.writeTimeout()
-		cfg.awaitLateHandler(done)
+		if result, ok := cfg.awaitHandler(done); ok {
+			result.repanic()
+		}
 	}
 }
 
@@ -223,38 +234,54 @@ func (result handlerResult) repanic() {
 	}
 }
 
-// finishCancelled ends a request whose parent context was cancelled. If the
-// handler already finished, its response is still flushed (best effort);
-// otherwise the connection is left without a forged timeout body and the
-// handler drained so its panics still surface.
-func (cfg *timeoutOptions) finishCancelled(tw *timeoutWriter, done <-chan handlerResult) {
-	select {
-	case result := <-done:
-		result.repanic()
-		tw.writeToReal()
-	default:
-		go drainLateHandler(done, cfg.lateLogger())
-	}
-}
-
-// awaitLateHandler waits up to the post-timeout grace for the handler after
-// the 503 was written, then drains it in the background. Always draining
-// keeps a post-timeout panic visible in the logs although the request has
-// already returned; without it the buffered channel would also pin the
-// handler goroutine's deferred sender at process exit.
-func (cfg *timeoutOptions) awaitLateHandler(done <-chan handlerResult) {
-	if cfg.postTimeoutWait == 0 {
-		go drainLateHandler(done, cfg.lateLogger())
+// finishHandled writes the response of a handler that finished in time.
+// When its body read ran into a deadline, a handler that wrote no status
+// is answered 408 instead of an empty 200.
+func finishHandled(tw *timeoutWriter, body *readWatch) {
+	if body.readExpired() {
+		tw.writeUnanswered(bodyReadTimedOut)
 		return
 	}
-	timer := time.NewTimer(cfg.postTimeoutWait)
-	defer timer.Stop()
-	select {
-	case result := <-done:
+	tw.writeToReal()
+}
+
+// finishCancelled ends a request whose parent context was cancelled. It
+// waits up to the post-timeout grace for the handler, which usually
+// returns at once after its failed read, and writes its response; a
+// handler still running is answered with [readWatch.failure] and drained
+// in the background so its panics still surface.
+func (cfg *timeoutOptions) finishCancelled(tw *timeoutWriter, done <-chan handlerResult, body *readWatch) {
+	if result, ok := cfg.awaitHandler(done); ok {
 		result.repanic()
-	case <-timer.C:
-		go drainLateHandler(done, cfg.lateLogger())
+		finishHandled(tw, body)
+		return
 	}
+	tw.writeError(body.failure())
+}
+
+// awaitHandler waits up to the post-timeout grace for the handler and
+// reports its result. A handler that has not finished by then is drained
+// in the background: that keeps a late panic visible in the logs although
+// the request has already returned, and the buffered channel would
+// otherwise pin the handler goroutine's deferred sender at process exit.
+func (cfg *timeoutOptions) awaitHandler(done <-chan handlerResult) (handlerResult, bool) {
+	if cfg.postTimeoutWait == 0 {
+		select {
+		case result := <-done:
+			return result, true
+		default:
+		}
+	} else {
+		timer := time.NewTimer(cfg.postTimeoutWait)
+		defer timer.Stop()
+		select {
+		case result := <-done:
+			return result, true
+		case <-timer.C:
+		}
+	}
+	go drainLateHandler(done, cfg.lateLogger())
+	return handlerResult{}, false
 }
 
 // lateLogger is the configured logger, or slog.Default() rather than

@@ -734,8 +734,8 @@ func TestNewServer_Defaults(t *testing.T) {
 	if srv.Addr != ":8080" {
 		t.Fatalf("expected addr :8080, got %s", srv.Addr)
 	}
-	if srv.ReadTimeout != 15*time.Second {
-		t.Fatalf("expected read timeout 15s, got %v", srv.ReadTimeout)
+	if srv.ReadTimeout != 35*time.Second {
+		t.Fatalf("expected read timeout 35s, got %v", srv.ReadTimeout)
 	}
 	if srv.WriteTimeout != 35*time.Second {
 		t.Fatalf("expected write timeout 35s, got %v", srv.WriteTimeout)
@@ -1129,8 +1129,8 @@ func TestNewServer_WithCustomWriteTimeout(t *testing.T) {
 		t.Fatalf("expected write timeout 30s, got %v", srv.WriteTimeout)
 	}
 	// Other defaults should remain.
-	if srv.ReadTimeout != 15*time.Second {
-		t.Fatalf("expected read timeout 15s unchanged, got %v", srv.ReadTimeout)
+	if srv.ReadTimeout != 35*time.Second {
+		t.Fatalf("expected read timeout 35s unchanged, got %v", srv.ReadTimeout)
 	}
 }
 
@@ -1884,4 +1884,26 @@ func newClientRedirectTestServer(t *testing.T) *httptest.Server {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestNewServer_WithReadTimeout(t *testing.T) {
+	srv := NewServer(":8080", http.NewServeMux(), WithReadTimeout(2*time.Minute))
+	if srv.ReadTimeout != 2*time.Minute {
+		t.Fatalf("expected read timeout 2m, got %v", srv.ReadTimeout)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("WithReadTimeout(-1) must panic")
+		}
+	}()
+	WithReadTimeout(-1)
+}
+
+func TestNewServer_ReadTimeoutCoversHandlerTimeout(t *testing.T) {
+	srv := NewServer(":8080", http.NewServeMux())
+	const stackHandlerTimeout = 30 * time.Second
+	if srv.ReadTimeout < stackHandlerTimeout+srv.ReadHeaderTimeout {
+		t.Fatalf("read timeout %v is shorter than the handler timeout %v plus the header read %v",
+			srv.ReadTimeout, stackHandlerTimeout, srv.ReadHeaderTimeout)
+	}
 }

@@ -296,7 +296,9 @@ should not be reflected into error bodies.
 ## HTTP Server & Client
 
 ```go
-// Server with safe defaults (15s read, 5s header, 35s write, 60s idle, 1MB headers).
+// Server with safe defaults (35s read, 5s header, 35s write, 60s idle, 1MB headers):
+// read and write cover the stack's 30s handler timeout plus the header read.
+// Raise WithReadTimeout and WithWriteTimeout with stack.WithTimeout.
 // app.Builder wires ErrorLog automatically; manual servers should pass the service logger.
 serverLog := slog.NewLogLogger(logger.Handler(), slog.LevelWarn)
 srv := httpx.NewServer(":8080", handler, httpx.WithErrorLog(serverLog))
@@ -366,7 +368,8 @@ csrf.New(
 )                           // double-submit cookie + HMAC token validation
 csrf.RequireJSONContentType // rejects POST/PUT/PATCH with bodies without JSON Content-Type
 
-// Request timeout (503 on expiry, skips WebSocket upgrades):
+// Request timeout (503 on expiry, 408 when a body read hits its deadline, 503 when
+// cancelled before the handler answered; never an empty 200; skips WebSocket upgrades):
 timeout.Timeout(30 * time.Second)
 
 // Max body size (413 on excess):
@@ -383,7 +386,7 @@ ip := clientip.ClientIP(r) // trusts X-Real-IP, X-Forwarded-For from loopback pe
 ## Uploads and Downloads (Streaming Routes)
 
 The stack's timeout buffers each response up to 1 MiB (500 above) and gives every
-route 30 seconds, and the server's `ReadTimeout` (15 s) and `WriteTimeout` (35 s)
+route 30 seconds, and the server's `ReadTimeout` and `WriteTimeout` (35 s each)
 cut off longer transfers. Name the routes that move large bodies with
 `stack.WithStreamingRoutes`; each gets its own deadlines and streams unbuffered,
 while every other route keeps the buffering timeout and the server timeouts stay

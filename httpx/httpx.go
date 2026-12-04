@@ -207,6 +207,31 @@ func NewTracingHTTPClient(timeout time.Duration, tlsConfig *tls.Config, opts ...
 // ServerOption customises the *http.Server returned by NewServer.
 type ServerOption func(*http.Server)
 
+// The server's timeouts; see [NewServer] for how they relate.
+const (
+	defaultReadHeaderTimeout = 5 * time.Second
+	defaultReadTimeout       = 35 * time.Second
+	defaultWriteTimeout      = 35 * time.Second
+)
+
+// WithReadTimeout overrides the default read timeout, the deadline for
+// reading the whole request, headers and body, from its first byte.
+//
+// CONSTRAINT: ReadTimeout must be at least the per-request middleware
+// timeout (typically `stack.WithTimeout`) plus ReadHeaderTimeout. A
+// shorter one cuts a slow body read before the handler timeout: the
+// read fails, net/http cancels the request, and the timeout middleware
+// answers 408. If you raise the middleware timeout, raise this and
+// [WithWriteTimeout] in lockstep. Routes that move large bodies take
+// their own deadlines from `stack.WithStreamingRoutes` instead.
+// Use 0 for no read deadline (ReadHeaderTimeout still bounds the headers).
+func WithReadTimeout(d time.Duration) ServerOption {
+	if d < 0 {
+		panic("httpx: WithReadTimeout requires a non-negative duration")
+	}
+	return func(s *http.Server) { s.ReadTimeout = d }
+}
+
 // WithWriteTimeout overrides the default write timeout.
 // Use 0 for WebSocket servers where pumps manage their own deadlines.
 //
@@ -214,7 +239,8 @@ type ServerOption func(*http.Server)
 // (typically `stack.WithTimeout`) by enough margin to let the middleware
 // write its 503 timeout response. The kit's `Default` stack uses 30s
 // for the middleware and the server defaults to 35s, leaving 5s of
-// margin. If you raise the middleware timeout, raise this in lockstep.
+// margin. If you raise the middleware timeout, raise this and
+// [WithReadTimeout] in lockstep.
 func WithWriteTimeout(d time.Duration) ServerOption {
 	if d < 0 {
 		panic("httpx: WithWriteTimeout requires a non-negative duration")
@@ -266,8 +292,11 @@ func (h dynamicDefaultHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h dynamicDefaultHandler) WithGroup(string) slog.Handler { return h }
 
-// NewServer returns an *http.Server with safe production defaults.
-// Options may override individual fields.
+// NewServer returns an *http.Server with safe production defaults: 5 s to
+// read the headers, 35 s to read the whole request and to write the
+// response, 60 s idle. The read and write timeouts are the stack's 30 s
+// handler timeout plus the header read, so the handler timeout governs a
+// request; see [WithReadTimeout]. Options may override individual fields.
 //
 // ErrorLog defaults to a slog-backed adapter so net/http's connection-level
 // error messages (TLS handshake failures, peer-reset reads) flow through the
@@ -297,9 +326,9 @@ func NewServer(addr string, handler http.Handler, opts ...ServerOption) *http.Se
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
-		ReadTimeout:       15 * time.Second,
-		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      35 * time.Second, // Must exceed the configured request timeout so middleware can write 503
+		ReadTimeout:       defaultReadTimeout,
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		WriteTimeout:      defaultWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20, // 1 MB
 		ErrorLog:          slog.NewLogLogger(dynamicDefaultHandler{}, slog.LevelWarn),

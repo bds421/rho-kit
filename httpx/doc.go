@@ -12,7 +12,7 @@
 //     bound per-peer goroutine and buffer footprints (THREAT_MODEL.md
 //     §4.2 G-03). Plaintext h2c deployments must pin these limits
 //     themselves.
-//   - [WithTLSConfig], [WithWriteTimeout], [WithErrorLog] configure the
+//   - [WithTLSConfig], [WithReadTimeout], [WithWriteTimeout], [WithErrorLog] configure the
 //     server without re-implementing the timeout matrix.
 //
 // # Outbound clients
