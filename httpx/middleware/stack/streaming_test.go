@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -320,11 +321,14 @@ func TestStreamingRouteBoundsTheTailByIdle(t *testing.T) {
 	if len(rec.read) < 2 || len(rec.write) < 2 {
 		t.Fatalf("deadlines not set: read %v, write %v", rec.read, rec.write)
 	}
-	// After the handler both deadlines are Idle (1 s) from its end, not the
-	// route's minute and not cleared.
-	for name, last := range map[string]time.Time{"read": rec.read[len(rec.read)-1], "write": rec.write[len(rec.write)-1]} {
-		if left := time.Until(last); left <= 0 || left > time.Second {
-			t.Errorf("%s deadline after the handler in %v, want within Idle", name, left)
+	// After the handler the read deadline is Idle (1 s) from its end and the
+	// write deadline Idle past that, not the route's minute and not cleared.
+	for name, d := range map[string]struct {
+		last   time.Time
+		within time.Duration
+	}{"read": {rec.read[len(rec.read)-1], time.Second}, "write": {rec.write[len(rec.write)-1], 2 * time.Second}} {
+		if left := time.Until(d.last); left <= 0 || left > d.within {
+			t.Errorf("%s deadline after the handler in %v, want within %v", name, left, d.within)
 		}
 	}
 }
@@ -361,5 +365,40 @@ func TestStreamingRouteCutsOffAStalledClientAfterTheHandler(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > 10*idle {
 		t.Fatalf("connection held for %v after the handler, want about %v", waited, idle)
+	}
+}
+
+// TestStreamingRouteAnswersAStalledUpload: a handler that answers the
+// failed read of a stalled body reaches the client; net/http's drain of
+// the broken body must not spend the time of the answer's write.
+func TestStreamingRouteAnswersAStalledUpload(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			http.Error(w, "send again", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	url := streamingServer(t, h, 15*time.Second,
+		WithStreamingRoutes(StreamingRoute{Pattern: "POST /files", Timeout: 10 * time.Second, Idle: 200 * time.Millisecond}))
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err = io.WriteString(conn, "POST /files HTTP/1.1\r\nHost: example.com\r\nContent-Length: 8\r\n\r\nhalf"); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no answer to the stalled upload: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want the handler's 503", resp.StatusCode)
 	}
 }

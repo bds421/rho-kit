@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,8 +52,10 @@ var ErrTransferTooSlow = fmt.Errorf("stack: transfer slower than the minimum rat
 // connection through [http.ResponseController], so the server's
 // ReadTimeout and WriteTimeout can stay short: they still bound every
 // other request. The routes apply with [WithoutTimeout] too.
-// When the handler returns, both deadlines move to Idle from then, which
-// bounds what net/http still writes and reads for the request. The server
+// When the handler returns, the read deadline moves to Idle from then (to
+// now when a body read already ran into its deadline) and the write
+// deadline Idle past that, which bounds what net/http still reads and then
+// writes for the request. The server
 // resets the read deadline for the next request on the connection; it
 // resets the write deadline only when its WriteTimeout is set, so keep one
 // (httpx.NewServer's default is 35 s): with WriteTimeout 0 the next request
@@ -123,8 +126,10 @@ func (s *streamingHandler) serve(next http.Handler, w http.ResponseWriter, r *ht
 	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
 	r = r.WithContext(ctx)
+	var body *budgetBody
 	if r.Body != nil && r.Body != http.NoBody {
-		r.Body = &budgetBody{ReadCloser: r.Body, budget: s.budget(end, rc.SetReadDeadline)}
+		body = &budgetBody{ReadCloser: r.Body, budget: s.budget(end, rc.SetReadDeadline)}
+		r.Body = body
 	}
 	// After the handler, a panic included, net/http still flushes the
 	// response tail, drains up to 256 KiB of unread body (HTTP/1.1) or sends
@@ -133,12 +138,22 @@ func (s *streamingHandler) serve(next http.Handler, w http.ResponseWriter, r *ht
 	// no deadline at all would leave it unbounded. A handler that hijacked
 	// the connection keeps the deadlines set above on it (the controller can
 	// no longer reach it) and must set its own.
-	defer func() {
-		tail := time.Now().Add(s.route.Idle)
-		_ = rc.SetReadDeadline(tail)
-		_ = rc.SetWriteDeadline(tail)
-	}()
+	defer s.tail(rc, body)
 	next.ServeHTTP(&budgetWriter{ResponseWriter: w, rc: rc, budget: s.budget(end, rc.SetWriteDeadline)}, r)
+}
+
+// tail bounds what net/http does after the handler. On HTTP/1.1 it drains
+// unread body before it writes the response, so the write gets Idle after
+// the drain's Idle. A body whose read already ran into its deadline is
+// not drained at all: waiting for it would spend the time the handler's
+// answer to that failure needs, and the client would get none.
+func (s *streamingHandler) tail(rc *http.ResponseController, body *budgetBody) {
+	drain := time.Now()
+	if !body.expired() {
+		drain = drain.Add(s.route.Idle)
+	}
+	_ = rc.SetReadDeadline(drain)
+	_ = rc.SetWriteDeadline(drain.Add(s.route.Idle))
 }
 
 func (s *streamingHandler) budget(end time.Time, set func(time.Time) error) *transferBudget {
@@ -205,13 +220,23 @@ func atRate(n, rate int64) time.Duration {
 	return time.Duration(n/rate)*time.Second + time.Duration(n%rate)*time.Second/time.Duration(rate)
 }
 
-// budgetBody bounds the reads of a request body by its budget.
+// budgetBody bounds the reads of a request body by its budget and records
+// whether one ran into its deadline.
 type budgetBody struct {
 	io.ReadCloser
-	budget *transferBudget
+	budget   *transferBudget
+	deadline atomic.Bool
 }
 
 func (b *budgetBody) Read(p []byte) (int, error) {
+	n, err := b.read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		b.deadline.Store(true)
+	}
+	return n, err
+}
+
+func (b *budgetBody) read(p []byte) (int, error) {
 	start, err := b.budget.arm()
 	if err != nil {
 		return 0, err
@@ -219,6 +244,11 @@ func (b *budgetBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.budget.done(start, n)
 	return n, err
+}
+
+// expired reports whether a read of the body ran into its deadline.
+func (b *budgetBody) expired() bool {
+	return b != nil && b.deadline.Load()
 }
 
 // writeChunk is what one write deadline covers, so a large Write is not
