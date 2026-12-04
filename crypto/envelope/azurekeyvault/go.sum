@@ -10,10 +10,10 @@ github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0 h1:nCYfg
 github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0/go.mod h1:ucUjca2JtSZboY8IoUqyQyuuXvwbMBVwFOm0vdQPNhA=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 h1:0O6j18nQDoIff6/mtosT5LNU2WehEwp+LqfX6699oqY=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1/go.mod h1:xdYAf5bjkOpsd3auA8riiJW4vneBubt9caavL7626jQ=
-github.com/bds421/rho-kit/core/v2 v2.69.0 h1:bJ/7gi4VMV1EVOoaLjEWYS2+NNofrpE1qCsQqK9sRUg=
-github.com/bds421/rho-kit/core/v2 v2.69.0/go.mod h1:XOnxFqKaT+WcMS07fbrHvTmk6P6Qrb49cqy/55o5AnQ=
-github.com/bds421/rho-kit/crypto/v2 v2.69.0 h1:nLoGRmrJPvHETlMwg2z2QxKIZCWkOEOUhya7nDlwSRo=
-github.com/bds421/rho-kit/crypto/v2 v2.69.0/go.mod h1:mC1EosjVMhxvKKpuOS3KjGTWx68cC+2pzAEOZlMJkX4=
+github.com/bds421/rho-kit/core/v2 v2.70.0 h1:doBgY3VfJLSJvt/+Z1tPuAcPnBiFE1TYkI2R1WT4qnA=
+github.com/bds421/rho-kit/core/v2 v2.70.0/go.mod h1:XOnxFqKaT+WcMS07fbrHvTmk6P6Qrb49cqy/55o5AnQ=
+github.com/bds421/rho-kit/crypto/v2 v2.70.0 h1:gIM6It2fza49CZZrFyZv9KWa699JXTZoUj4Y6EJ5cTY=
+github.com/bds421/rho-kit/crypto/v2 v2.70.0/go.mod h1:O2F+32UdEHIx3h45dkmxhyLVt4T/LENFkib96mHM/Pk=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/c2sp/wycheproof v0.0.0-20260105152342-fca0d3ba9f12 h1:C34LW7dhWgjAaAOdNB8z2UCyJsXDjC6UTILljHuqOlI=
