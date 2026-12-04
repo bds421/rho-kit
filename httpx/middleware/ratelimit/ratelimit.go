@@ -63,6 +63,8 @@ type Limiter struct {
 	name           string
 	// shared, when set, decides instead of the shards ([WithShared]).
 	shared limiter.Limiter
+	// exempt names requests the middleware passes without counting.
+	exempt func(*http.Request) bool
 
 	life lifecycleState
 }
@@ -123,6 +125,19 @@ func WithMetrics(m *Metrics) LimiterOption {
 func WithLimiterName(name string) LimiterOption {
 	name = normalizeLimiterName(name)
 	return func(rl *Limiter) { rl.name = name }
+}
+
+// WithExempt passes the requests exempt names to the next handler without
+// counting them, so a route can be limited after authentication instead
+// (by [Limiter.Allow] with [Limiter.ClientIP]) while the rest of the mux
+// is limited before it. exempt runs before any limiter work on every
+// request; it must be cheap and must not read the body. Panics if exempt
+// is nil.
+func WithExempt(exempt func(*http.Request) bool) LimiterOption {
+	if exempt == nil {
+		panic("middleware/ratelimit: WithExempt requires a non-nil predicate")
+	}
+	return func(rl *Limiter) { rl.exempt = exempt }
 }
 
 // WithMaxPerShard sets the per-shard LRU capacity for distinct client keys
@@ -409,6 +424,11 @@ func Middleware(rl *Limiter) func(http.Handler) http.Handler {
 			panic("middleware/ratelimit: Middleware requires a non-nil next handler")
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if rl.exempt != nil && rl.exempt(r) {
+				rl.observeDecision(rateLimitOutcomeExempt)
+				next.ServeHTTP(w, r)
+				return
+			}
 			if admitDegraded(w, r, next, rl.health, rl.degradation, rl.observeDecision) {
 				return
 			}

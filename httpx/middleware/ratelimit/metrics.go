@@ -20,6 +20,7 @@ const (
 	rateLimitOutcomeUnavailable         = "unavailable"
 	rateLimitOutcomeDegradedPassthrough = "degraded_passthrough"
 	rateLimitOutcomeDegradedRejected    = "degraded_rejected"
+	rateLimitOutcomeExempt              = "exempt"
 
 	defaultLimiterName = "default"
 )

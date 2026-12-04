@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -134,4 +135,14 @@ func TestIP_WithTrustedProxies_PanicsOnInvalid(t *testing.T) {
 	assert.Panics(t, func() {
 		IP(100, time.Minute, WithTrustedProxies([]string{"not-a-cidr"}))
 	})
+}
+
+// Keyed installs no middleware, so it takes no exemption.
+func TestKeyedRefusesAnExemption(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Keyed with WithExempt did not panic")
+		}
+	}()
+	Keyed("exempt", 1, time.Minute, WithExempt(func(*http.Request) bool { return true }))
 }

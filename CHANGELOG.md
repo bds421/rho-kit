@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### httpx/middleware/ratelimit, app/ratelimit
+
+- **feat: exempt requests from the IP limiter.** `WithExempt(func(*http.Request) bool)`
+  passes the requests it names through the IP middleware uncounted
+  (outcome `exempt`), so a route can be limited after authentication
+  instead, through the published limiter's `Allow` and `ClientIP`, while
+  the rest of the mux stays limited before it. `app/ratelimit.WithExempt`
+  passes it to `IP`; `Keyed` refuses it.
+
 ## v2.70.0 — 2026-12-04
 
 ### runtime/lifecycle, app, app/http

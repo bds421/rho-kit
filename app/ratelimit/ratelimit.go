@@ -70,6 +70,7 @@ type Option func(*settings)
 type settings struct {
 	trustedProxies []string
 	redis          bool
+	exempt         func(*http.Request) bool
 }
 
 // WithTrustedProxies forwards CIDRs to the underlying IP limiter so
@@ -87,6 +88,15 @@ func WithTrustedProxies(cidrs []string) Option {
 	return func(s *settings) {
 		s.trustedProxies = cloned
 	}
+}
+
+// WithExempt passes the requests exempt names through [IP]'s middleware
+// uncounted ([mwrl.WithExempt]): a route limited after authentication
+// instead, through the limiter [IP] publishes under [ResourceIPKey].
+// [Keyed] takes none: it installs no middleware. Panics if exempt is nil.
+func WithExempt(exempt func(*http.Request) bool) Option {
+	_ = mwrl.WithExempt(exempt)
+	return func(s *settings) { s.exempt = exempt }
 }
 
 // IP returns an [app.Module] that registers a per-IP rate
@@ -140,6 +150,9 @@ func (m *ipModule) Init(_ context.Context, mc app.ModuleContext) error {
 	}
 	if len(m.trustedProxies) > 0 {
 		opts = append(opts, mwrl.WithTrustedProxies(m.trustedProxies))
+	}
+	if m.exempt != nil {
+		opts = append(opts, mwrl.WithExempt(m.exempt))
 	}
 	if m.redis {
 		shared, err := sharedLimiter(mc, "ip", m.requests, m.window)
@@ -208,6 +221,9 @@ func Keyed(name string, requests int, window time.Duration, opts ...Option) app.
 	}
 	if len(m.trustedProxies) > 0 {
 		panic("app/ratelimit: Keyed takes no trusted proxies; its caller picks the key")
+	}
+	if m.exempt != nil {
+		panic("app/ratelimit: Keyed takes no exemption; it installs no middleware")
 	}
 	return m
 }
