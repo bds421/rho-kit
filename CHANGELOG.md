@@ -19,6 +19,16 @@
   body read runs into the handler timeout, not the connection deadline.
   `WithReadTimeout` sets it; raise it with the handler timeout.
 
+### httpx/middleware/stack
+
+- **fix: a streaming route's answer to a stalled upload reaches the client.**
+  After the handler, both deadlines were Idle from then; net/http drains the
+  unread body before it writes the response, so the drain of a body that
+  had already run into its deadline spent the whole Idle and the answer
+  missed its write deadline: the client saw the connection close. A body
+  whose read hit its deadline is no longer drained, and the write deadline
+  is Idle past the drain's.
+
 ## v2.87.0 — 2026-12-07
 
 ### core

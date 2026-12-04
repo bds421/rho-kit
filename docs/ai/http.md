@@ -468,9 +468,12 @@ handler := stack.Default(mux, logger, stack.WithStreamingRoutes(
   and write deadlines (set through `http.ResponseController`) end with it.
 - `Idle` is the longest one body read waits for the client's next bytes, or one
   32 KiB write waits for the client to take it.
-- When the handler returns, both deadlines move to `Idle` from then, so the
-  response tail and net/http's drain of unread body stay bounded. Keep the
-  server's `WriteTimeout` above zero (the kit's default is 35 s): it resets the
+- When the handler returns, the read deadline moves to `Idle` from then (to now
+  when a body read already ran into its deadline, so the handler's answer to
+  that failure is not spent on draining a dead body) and the write deadline
+  `Idle` past that, so net/http's drain of unread body and then the response
+  tail stay bounded. Keep the server's `WriteTimeout` above zero (the kit's
+  default is 35 s): it resets the
   write deadline for the next request on the connection, which otherwise
   inherits this one. A handler that hijacks the connection keeps the route's
   deadlines on it and must set its own.
