@@ -1,11 +1,11 @@
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/bds421/rho-kit/core/v2 v2.72.0 h1:/yKaWmd6wVdaWzybsmkPIMuMpuX3eU5AAGcDwTfKHyc=
-github.com/bds421/rho-kit/core/v2 v2.72.0/go.mod h1:D8jII0hT47qkZrbRNA+AVmGm7XJJfkNS2ctTEqEF4Jo=
-github.com/bds421/rho-kit/observability/v2 v2.72.0 h1:bu6FIH2wrZ31EwhKprC+v1rvvXBPIAJvLqZp2whSFmM=
-github.com/bds421/rho-kit/observability/v2 v2.72.0/go.mod h1:8fFQIHDhYSWEORNQV4YG+Fx2Qg2WHgzXuGQ6m0s30vI=
-github.com/bds421/rho-kit/resilience/v2 v2.72.0 h1:DiYQf5l8MyI/t6hkd5y/s/NMkGTcY9iONrbDdO4ikgk=
-github.com/bds421/rho-kit/resilience/v2 v2.72.0/go.mod h1:/tOOnAmXM6R6bakYoVrQcB5kHIErIwvZBlk8qv7bzVg=
+github.com/bds421/rho-kit/core/v2 v2.73.0 h1:EZIcfPRydWA/5B6pksaLp2ZBdUnoZWeqm7HpNqOoJk0=
+github.com/bds421/rho-kit/core/v2 v2.73.0/go.mod h1:D8jII0hT47qkZrbRNA+AVmGm7XJJfkNS2ctTEqEF4Jo=
+github.com/bds421/rho-kit/observability/v2 v2.73.0 h1:cE1oc5u2TvYlrKYrpJB+l8C5dKtcbQ57019YBS86fFs=
+github.com/bds421/rho-kit/observability/v2 v2.73.0/go.mod h1:If7zjqZ9mWZ4Z9qk8BcrPaa3T+SCB3v25iFj6kXDlPc=
+github.com/bds421/rho-kit/resilience/v2 v2.73.0 h1:xuGHKnStmQs9211/WhF8KD5BERj0JEwY4jd/qKFiSW0=
+github.com/bds421/rho-kit/resilience/v2 v2.73.0/go.mod h1:k0zvMLau2E5QdJeFZ/2BDFFt7clbofRYCr0pfJr19+o=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
