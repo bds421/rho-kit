@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.75.0 h1:K3oqqDmMU7bY5HT3PIrHUB7ciwhssvTdGQ9aNxJFqdk=
-github.com/bds421/rho-kit/core/v2 v2.75.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/data/v2 v2.75.0 h1:h3Jm22U9Y8RUanrvFxOX20D4eDgZQMBspxSEKDA43nc=
-github.com/bds421/rho-kit/data/v2 v2.75.0/go.mod h1:NZVWJtz58CfjhP22Rt8bQG5Fg34GoRt+bpxWCJvIUGM=
+github.com/bds421/rho-kit/core/v2 v2.76.0 h1:oiGYKa3R+MbwA1Bo3ORrgzi34E+C93u0n1ugly0lRyQ=
+github.com/bds421/rho-kit/core/v2 v2.76.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/data/v2 v2.76.0 h1:e7IpyUSnSMysVLYCW3qk2sbqK64AhljxeBuwCaQTs+8=
+github.com/bds421/rho-kit/data/v2 v2.76.0/go.mod h1:2CUbIbkHEYcpLxaT3WjVPzwTA9FhqMST6c3k5GHD5hI=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
 github.com/bsm/ginkgo/v2 v2.12.0/go.mod h1:SwYbGRRDovPVboqFv0tPTcG1sN61LM1Z4ARdbAV9g4c=
 github.com/bsm/gomega v1.27.10 h1:yeMWxP2pV2fG3FgAODIY8EiRE3dy0aeFYt4l7wh6yKA=
