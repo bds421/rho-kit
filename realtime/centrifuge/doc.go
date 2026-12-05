@@ -131,6 +131,8 @@
 // Server-side subscriptions ask no authorizer; [Node.Unsubscribe] and
 // [Node.UnsubscribeAll] end subscriptions when access changes.
 // [WithClientSubscriptionLimit] bounds what a client subscribes itself.
+// [Coalescer] sends a busy channel the latest message at most once per
+// interval, for an audience that only needs to know how things stand.
 //
 // # When centrifuge is NOT the right answer
 //

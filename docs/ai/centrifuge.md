@@ -208,3 +208,24 @@ node, err := centrifuge.NewNode(
 )
 failed, err := node.PublishMany(ctx, []string{"personal:u1", "personal:u2"}, payload)
 ```
+
+### Coalescing a busy channel
+
+One publish to a channel with a large audience costs a write to every
+subscriber's connection. When subscribers only need to know how things
+stand now, `NewCoalescer(node.Publish-like func, interval)` sends the first
+message for a quiet channel at once and then at most one per interval, the
+latest; a burst costs one publish per interval and its last message is
+always sent. `WithCoalescerErrorHandler` hears of a publish that failed at
+an interval's end, when no caller is left. A waiting message lives in the
+process: call `Flush` on shutdown, and use it only for hints that a later
+message or a read of the source repairs. Each replica coalesces what it
+publishes.
+
+```go
+heads := centrifuge.NewCoalescer(func(channel string, data []byte) error {
+    _, err := node.Publish(channel, data)
+    return err
+}, 2*time.Second)
+err := heads.Publish("audience:"+id, payload)
+```
