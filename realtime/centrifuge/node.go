@@ -471,11 +471,7 @@ func (n *Node) connected(client *cfg.Client) {
 		cb(cfg.PublishReply{}, nil)
 	})
 	if n.clientSubscriptionLimit > 0 {
-		client.OnUnsubscribe(func(e cfg.UnsubscribeEvent) {
-			if !e.ServerSide {
-				n.forgetOwnSubscription(client.ID(), e.Channel)
-			}
-		})
+		client.OnUnsubscribe(func(e cfg.UnsubscribeEvent) { n.unsubscribed(client.ID(), e) })
 	}
 	client.OnDisconnect(func(e cfg.DisconnectEvent) {
 		n.forgetOwnSubscriptions(client.ID())
@@ -488,11 +484,6 @@ func (n *Node) connected(client *cfg.Client) {
 		client.OnRefresh(func(e cfg.RefreshEvent, cb cfg.RefreshCallback) {
 			n.refresh(client, e, cb)
 		})
-	}
-	// A connection that closed before its disconnect handler was set never
-	// reports it: drop what was tracked for it here.
-	if client.Context().Err() != nil {
-		n.forgetOwnSubscriptions(client.ID())
 	}
 	if n.connectObserver != nil {
 		n.connectObserver(Connection{client: client})

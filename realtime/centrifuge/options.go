@@ -415,6 +415,8 @@ type SubscriptionRecovery struct {
 }
 
 // WithSubscriptionRecovery selects per-channel history positioning/recovery.
+// The policy runs on the goroutines of connections that subscribe, several
+// at once, so it must be safe for concurrent use.
 // fn runs only after channel authorization succeeded, so authorization stays
 // fail-closed and denied subscriptions never reach it; metrics are unchanged.
 // fn receives the channel name and must be fast and safe for concurrent use.

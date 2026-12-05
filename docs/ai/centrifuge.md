@@ -179,6 +179,16 @@ where it is published or authorized, and let the connect policy and a
 refresh policy (which gets the `Connection` and can compare
 `Connection.Channels()` with what it should hold) converge the rest.
 
+`Node.Subscribe` and `Node.Unsubscribe` act on every connection of a user ID,
+whatever session, tenant or workspace a connection belongs to. Where one
+user holds connections of different scopes, subscribe the one connection
+with `Connection.Subscribe` from a policy or observer; it leaves a channel
+the connection already holds alone, as upstream checks the channel limit
+before it notices a repeat and would disconnect a client at the limit. The
+policies of `WithChannelHistory` and `WithSubscriptionRecovery` run on many
+goroutines at once and must be safe for concurrent use. `PublishMany`
+publishes to a channel listed twice twice.
+
 `WithClientSubscriptionLimit(n)` bounds the subscriptions a client opens
 itself and refuses the next one without closing the connection. The
 upstream `WithClientChannelLimit` counts server-side and client-side

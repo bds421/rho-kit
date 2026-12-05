@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,5 +405,76 @@ func TestALateSettleDoesNotRemoveALaterAttemptsCount(t *testing.T) {
 	n.settleOwnSubscription(server.client, "room:1", b, done)
 	if !admits(n, server, "room:2") {
 		t.Error("B's own failed subscribe kept its place")
+	}
+}
+
+// Upstream reports an attempt that never became a subscription with an
+// unsubscribe event too, possibly late: it must not remove the count of a
+// newer attempt on the same channel. Only the end of a real subscription
+// does.
+func TestAnUnsubscribeOfAFailedAttemptLeavesTheCountToItsSettle(t *testing.T) {
+	n, server, _, _, _ := connectedFixture(t, WithClientSubscriptionLimit(1))
+	if !admits(n, server, "room:1") {
+		t.Fatal("the subscription was refused")
+	}
+	n.unsubscribed(server.ID(), cfg.UnsubscribeEvent{Channel: "room:1", Subscribed: false})
+	if admits(n, server, "room:2") {
+		t.Fatal("the end of a failed attempt removed a count it does not own")
+	}
+	n.unsubscribed(server.ID(), cfg.UnsubscribeEvent{Channel: "room:1", ServerSide: true, Subscribed: true})
+	if admits(n, server, "room:2") {
+		t.Fatal("the end of a server-side subscription removed a client's count")
+	}
+	n.unsubscribed(server.ID(), cfg.UnsubscribeEvent{Channel: "room:1", Subscribed: true})
+	if !admits(n, server, "room:2") {
+		t.Error("the end of the subscription kept its place")
+	}
+}
+
+func TestPublishManyReturnsItsOwnSliceAndEachFailureOnce(t *testing.T) {
+	n, _ := fanoutNode(t)
+	_, ctx := fixtureSocket(t, n)
+	channels := []string{"personal:a", "", "personal:b"}
+	failed, err := n.PublishMany(ctx, channels, []byte(`{}`))
+	if err == nil || len(failed) != len(channels) {
+		t.Fatalf("an empty channel: %v, %v", failed, err)
+	}
+	failed[0] = "changed"
+	if channels[0] != "personal:a" {
+		t.Error("the failed channels are the caller's own slice")
+	}
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	many := make([]string, 200)
+	for i := range many {
+		many[i] = "personal:x"
+	}
+	failed, err = n.PublishMany(done, many, []byte(`{}`))
+	if len(failed) != len(many) || err == nil {
+		t.Fatalf("a done context: %d failed, %v", len(failed), err)
+	}
+	if got := strings.Count(err.Error(), context.Canceled.Error()); got != 1 {
+		t.Errorf("the error names the same failure %d times, want once: %v", got, err)
+	}
+}
+
+func TestConnectionSubscribeLeavesAHeldChannelAlone(t *testing.T) {
+	n, server, conn, ctx, _ := connectedFixture(t)
+	for range 2 {
+		if err := server.Subscribe("large:1", SubscriptionRecovery{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Contains(server.Channels(), "large:1") {
+		t.Fatalf("channels = %v", server.Channels())
+	}
+	if _, err := n.Publish("large:1", []byte(`{"v":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	readFrame(t, ctx, conn, publication("large:1"))
+	server.Unsubscribe("large:1")
+	readFrame(t, ctx, conn, func(f frame) bool { return f.Push != nil && f.Push.Channel == "large:1" && f.Push.Unsubscribe != nil })
+	if err := server.Subscribe("", SubscriptionRecovery{}); err == nil {
+		t.Error("an empty channel was accepted")
 	}
 }

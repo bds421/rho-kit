@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,7 +28,8 @@ type ChannelHistory struct {
 // WithChannelHistory keeps server-side publications in broker history by
 // channel, so subscribers with [WithSubscriptionRecovery] recover what
 // they missed while disconnected. The policy runs on every [Node.Publish]
-// and [Node.PublishMany]; a channel it returns the zero value for keeps
+// and [Node.PublishMany], from several goroutines at once, so it must be
+// safe for concurrent use; a channel it returns the zero value for keeps
 // none. A [centrifuge.WithHistory] option passed to the publish call wins.
 // History lives in the broker: with [RedisBackend] it is shared by every
 // replica and lost with Redis, so recovery is an optimisation and the
@@ -85,18 +87,24 @@ func (n *Node) publishOptions(channel string, opts []cfg.PublishOption) []cfg.Pu
 // are returned as failed with ctx's error. A caller that must reach every
 // channel retries the returned ones; publishing again to a channel that
 // succeeded is not needed. Empty channel names are refused before
-// anything is published.
+// anything is published. A channel listed twice is published to twice.
+// The returned slice is the caller's to keep: it is never channels
+// itself. The error joins each distinct failure once, however many
+// channels share it.
+//
+// The policy of [WithChannelHistory] runs on the publishing goroutines
+// and must be safe for concurrent use.
 //
 // Use it for a fan-out to many small audiences, such as one personal
 // channel per recipient. For one large audience publish once to a channel
 // its members are subscribed to instead.
 func (n *Node) PublishMany(ctx context.Context, channels []string, data []byte, opts ...cfg.PublishOption) ([]string, error) {
 	if ctx == nil {
-		return channels, errors.New("realtime/centrifuge: PublishMany requires a non-nil context")
+		return slices.Clone(channels), errors.New("realtime/centrifuge: PublishMany requires a non-nil context")
 	}
 	for _, channel := range channels {
 		if channel == "" {
-			return channels, errors.New("realtime/centrifuge: PublishMany requires non-empty channels")
+			return slices.Clone(channels), errors.New("realtime/centrifuge: PublishMany requires non-empty channels")
 		}
 	}
 	limit := n.publishManyConcurrency
@@ -126,15 +134,22 @@ func (n *Node) PublishMany(ctx context.Context, channels []string, data []byte, 
 	}
 	wg.Wait()
 	var failed []string
+	var distinct []error
+	seen := map[string]struct{}{}
 	for i, err := range errs {
-		if err != nil {
-			failed = append(failed, channels[i])
+		if err == nil {
+			continue
+		}
+		failed = append(failed, channels[i])
+		if _, dup := seen[err.Error()]; !dup {
+			seen[err.Error()] = struct{}{}
+			distinct = append(distinct, err)
 		}
 	}
 	if len(failed) == 0 {
 		return nil, nil
 	}
-	return failed, fmt.Errorf("realtime/centrifuge: %d of %d publishes failed: %w", len(failed), len(channels), errors.Join(errs...))
+	return failed, fmt.Errorf("realtime/centrifuge: %d of %d publishes failed: %w", len(failed), len(channels), errors.Join(distinct...))
 }
 
 // Subscribe subscribes every connection of userID, on every node, to
@@ -143,6 +158,12 @@ func (n *Node) PublishMany(ctx context.Context, channels []string, data []byte, 
 // vouches, and it does not count against [WithClientSubscriptionLimit].
 // It lasts for the connections open now; a connection that opens later
 // gets its subscriptions from [ConnectionPolicyReply.Subscriptions].
+//
+// It acts on every connection of the user ID, whatever session, tenant or
+// workspace a connection belongs to, and asks no authorizer: a caller
+// whose users hold connections of different scopes subscribes one
+// connection instead, with [Connection.Subscribe] from a connect or
+// refresh policy or an observer, which knows the connection's scope.
 //
 // The request travels on the nodes' control channel, which is not
 // acknowledged and may drop under load: treat it as a hint and let the
@@ -160,7 +181,9 @@ func (n *Node) Subscribe(userID, channel string) error {
 }
 
 // Unsubscribe ends the subscription to channel of every connection of
-// userID, on every node, whoever made it. Like [Node.Subscribe] it is a
+// userID, on every node, whoever made it and whatever session, tenant or
+// workspace the connection belongs to ([Connection.Unsubscribe] ends one
+// connection's). Like [Node.Subscribe] it is a
 // hint on the control channel; what must not reach a user any more is
 // decided where it is published or authorized, not by this call alone.
 func (n *Node) Unsubscribe(userID, channel string) error {
@@ -218,12 +241,18 @@ func (c Connection) Channels() []string { return c.client.Channels() }
 
 // Subscribe subscribes this connection to channel on the server side, as
 // [Node.Subscribe] does for every connection of a user, but directly and
-// without the control channel. A connection at the node's channel limit
-// is disconnected by centrifuge; keep [WithClientChannelLimit] above what
-// the server subscribes.
+// without the control channel. A channel the connection already holds is
+// left as it is: upstream checks the node's channel limit before it
+// notices a repeated subscribe, so repeating one at the limit would
+// disconnect the client. A new channel past the limit still does; keep
+// [WithClientChannelLimit] above what the server subscribes, and let a
+// policy that converges subscriptions compare with [Connection.Channels].
 func (c Connection) Subscribe(channel string, recovery SubscriptionRecovery) error {
 	if channel == "" {
 		return errors.New("realtime/centrifuge: Subscribe requires a channel")
+	}
+	if c.client.IsSubscribed(channel) {
+		return nil
 	}
 	err := c.client.Subscribe(channel, cfg.WithRecovery(recovery.Recovery),
 		cfg.WithPositioning(recovery.Recovery || recovery.Positioning), cfg.WithRecoveryMode(recovery.Mode))
@@ -313,6 +342,17 @@ func (n *Node) admitOwnSubscription(client *cfg.Client, channel string) (token u
 	own.next++
 	own.channels[channel] = own.next
 	return own.next, true
+}
+
+// unsubscribed stops counting a client-side subscription that ended. An
+// event that ends an attempt which never became a subscription
+// (Subscribed false) is left to that attempt's own settle, which knows
+// its token: upstream may report it late, after a newer attempt on the
+// same channel was admitted, whose count it must not remove.
+func (n *Node) unsubscribed(clientID string, e cfg.UnsubscribeEvent) {
+	if !e.ServerSide && e.Subscribed {
+		n.forgetOwnSubscription(clientID, e.Channel)
+	}
 }
 
 // forgetOwnSubscription stops counting a client-side subscription that
