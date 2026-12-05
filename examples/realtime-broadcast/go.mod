@@ -7,7 +7,7 @@ require (
 	github.com/bds421/rho-kit/app/v2 v2.74.0
 	github.com/bds421/rho-kit/realtime/centrifuge/v2 v2.74.0
 	github.com/bds421/rho-kit/security/v2 v2.74.0
-	github.com/lestrrat-go/jwx/v4 v4.6.0
+	github.com/lestrrat-go/jwx/v4 v4.7.0
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -30,6 +30,7 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/lestrrat-go/dsig v1.4.0 // indirect
 	github.com/lestrrat-go/option/v3 v3.0.0-alpha1 // indirect
 	github.com/maypok86/otter/v2 v2.4.0 // indirect

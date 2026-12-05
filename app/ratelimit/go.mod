@@ -3,14 +3,14 @@ module github.com/bds421/rho-kit/app/ratelimit/v2
 go 1.27.4
 
 require (
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/bds421/rho-kit/app/redis/v2 v2.74.0
 	github.com/bds421/rho-kit/app/v2 v2.74.0
 	github.com/bds421/rho-kit/data/ratelimit/redis/v2 v2.74.0
 	github.com/bds421/rho-kit/data/v2 v2.74.0
 	github.com/bds421/rho-kit/httpx/v2 v2.74.0
 	github.com/bds421/rho-kit/observability/v2 v2.74.0
-	github.com/redis/go-redis/v9 v9.23.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -32,6 +32,8 @@ require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
