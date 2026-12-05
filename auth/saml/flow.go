@@ -252,9 +252,13 @@ func samePath(acs, path string) bool {
 func resultOf(stored Request, cfg Config, v verified) Result {
 	a := v.assertion
 	res := Result{
-		Key: stored.Key, Data: stored.Data, RedirectTo: stored.RedirectTo, Issuer: cfg.IdPEntityID,
+		Key: stored.Key, Data: stored.Data, Issuer: cfg.IdPEntityID,
 		NameID: a.Subject.NameID.Value, NameIDFormat: a.Subject.NameID.Format,
 		Attributes: map[string][]string{}, FriendlyNames: map[string][]string{}, AssertionID: a.ID, NotOnOrAfter: v.until,
+	}
+	// Checked again: a request stored by an earlier version kept any target.
+	if safe, ok := redirect.Relative(stored.RedirectTo); ok {
+		res.RedirectTo = safe
 	}
 	if a.AuthnStatement != nil {
 		res.SessionIndex = a.AuthnStatement.SessionIndex

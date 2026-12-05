@@ -88,7 +88,8 @@ func Charge(ctx context.Context) error {
 }
 
 // LimitByIP counts an operation against the per-IP limiter, keyed by the
-// client address as its middleware derives it (trusted proxies included).
+// client address as its middleware derives it (trusted proxies included),
+// an IPv6 client by its prefix (ratelimit.WithIPv6Prefix, default /64).
 func LimitByIP(l *ratelimit.Limiter) CallLimit {
 	if l == nil {
 		panic("mcp: LimitByIP requires a limiter")
