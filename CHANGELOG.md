@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.72.0 — 2026-12-05
+
+### httpx/middleware/ratelimit, app/ratelimit, httpx/middleware/clientip
+
+- **change: the IP limiter counts an IPv6 client by its /64.** One host
+  usually holds a whole /64, so counting each address on its own gave it
+  2^64 allowances. `WithIPv6Prefix(bits)` (also `app/ratelimit`) sets
+  another length, 128 for the old count; an IPv4 address and an
+  IPv4-mapped IPv6 address stay one client. `Limiter.Allow` refuses a key
+  that is not an address with `ErrInvalidKey`. `clientip.Key(ip)` and
+  `clientip.Prefix(ip, bits)` give the same key for keyed limiters and
+  counters; `Limiter.ClientIP` still returns the whole address.
+
+### auth/saml, auth/oauth2, httpx, core/redirect
+
+- **fix: a SAML sign-in returns only to a path of the origin.** `Flow.Start`
+  kept `StartRequest.RedirectTo` as given and `Finish` handed it back, so a
+  caller redirecting to it after sign-in could be sent to another site. It
+  now keeps it only when it is origin-relative, as `auth/oauth2` does.
+  The check is the new `core/redirect.Relative`, which `auth/oauth2` and
+  `httpx.SafeRedirect` share.
+
 ## v2.71.0 — 2026-12-04
 
 ### httpx/middleware/ratelimit, app/ratelimit
