@@ -2,6 +2,17 @@
 
 ## v2.74.0 — 2026-12-05
 
+### realtime/centrifuge
+
+- **feature: `NewCoalescer(publish, interval)` sends the latest message per
+  channel at most once per interval.** The first message for a quiet
+  channel goes out at once; what follows within the interval waits, and
+  only the newest goes out when it ends. Publishes of one channel never
+  overlap or overtake: the interval starts when a publish returns.
+  `Close` sends what waits and is final, after it every message goes out
+  at once; `Waiting` counts the channels with a message waiting, for a
+  gauge; `WithCoalescerErrorHandler` hears of a failed delayed publish.
+
 ### httpx/middleware/ratelimit, app/ratelimit
 
 - **feature: the IP limiter answers in the service's error format.**
