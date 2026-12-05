@@ -72,6 +72,7 @@ type settings struct {
 	v6Bits         int
 	redis          bool
 	exempt         func(*http.Request) bool
+	writeError     func(http.ResponseWriter, *http.Request, int, string)
 }
 
 // WithTrustedProxies forwards CIDRs to the underlying IP limiter so
@@ -107,6 +108,14 @@ func WithIPv6Prefix(bits int) Option {
 func WithExempt(exempt func(*http.Request) bool) Option {
 	_ = mwrl.WithExempt(exempt)
 	return func(s *settings) { s.exempt = exempt }
+}
+
+// WithErrorWriter writes the answers of [IP]'s middleware (400, 429,
+// 503) in the service's own error format ([mwrl.WithErrorWriter]).
+// [Keyed] takes none: it installs no middleware. Panics if write is nil.
+func WithErrorWriter(write func(w http.ResponseWriter, r *http.Request, status int, message string)) Option {
+	_ = mwrl.WithErrorWriter(write)
+	return func(s *settings) { s.writeError = write }
 }
 
 // IP returns an [app.Module] that registers a per-IP rate
@@ -166,6 +175,9 @@ func (m *ipModule) Init(_ context.Context, mc app.ModuleContext) error {
 	}
 	if m.v6Bits != 0 {
 		opts = append(opts, mwrl.WithIPv6Prefix(m.v6Bits))
+	}
+	if m.writeError != nil {
+		opts = append(opts, mwrl.WithErrorWriter(m.writeError))
 	}
 	if m.redis {
 		shared, err := sharedLimiter(mc, "ip", m.requests, m.window)
@@ -240,6 +252,9 @@ func Keyed(name string, requests int, window time.Duration, opts ...Option) app.
 	}
 	if m.v6Bits != 0 {
 		panic("app/ratelimit: Keyed takes no IPv6 prefix; its keys are the caller's")
+	}
+	if m.writeError != nil {
+		panic("app/ratelimit: Keyed takes no error writer; it installs no middleware")
 	}
 	return m
 }

@@ -46,3 +46,41 @@ func TestWithExemptRefusesNil(t *testing.T) {
 	}()
 	WithExempt(nil)
 }
+
+// The middleware's own answers go through the service's error writer,
+// with Retry-After already set on a 429.
+func TestTheErrorWriterWritesTheAnswers(t *testing.T) {
+	type answer struct {
+		status  int
+		message string
+	}
+	var got []answer
+	write := func(w http.ResponseWriter, _ *http.Request, status int, message string) {
+		if status == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
+			t.Error("429 written before Retry-After")
+		}
+		got = append(got, answer{status, message})
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(status)
+	}
+	rl := NewLimiter(1, time.Minute, WithErrorWriter(write))
+	h := Middleware(rl)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for _, remote := range []string{"192.0.2.1:1234", "192.0.2.1:1234", ""} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = remote
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	want := []answer{{http.StatusTooManyRequests, "rate limit exceeded"}, {http.StatusBadRequest, "client IP could not be determined"}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("written %v, want %v", got, want)
+	}
+}
+
+func TestWithErrorWriterRefusesNil(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("a nil writer accepted")
+		}
+	}()
+	WithErrorWriter(nil)
+}

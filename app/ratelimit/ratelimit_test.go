@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -164,4 +165,32 @@ func TestIP_WithIPv6PrefixReachesTheLimiter(t *testing.T) {
 // Keyed's keys are the caller's, so it takes no IPv6 prefix.
 func TestKeyedRefusesAnIPv6Prefix(t *testing.T) {
 	assert.Panics(t, func() { Keyed("prefix", 1, time.Minute, WithIPv6Prefix(64)) })
+}
+
+// IP's middleware writes its refusals through the service's error writer.
+func TestIP_WithErrorWriterReachesTheMiddleware(t *testing.T) {
+	var written []int
+	write := func(w http.ResponseWriter, _ *http.Request, status int, _ string) {
+		written = append(written, status)
+		w.WriteHeader(status)
+	}
+	m := IP(1, time.Minute, WithErrorWriter(write))
+	require.NoError(t, m.Init(context.Background(), newMC(t)))
+	mws := m.(app.MiddlewareInstaller).PublicMiddleware()
+	require.Len(t, mws, 1)
+	h := mws[0].Func(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for range 2 {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "192.0.2.1:1234"
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	assert.Equal(t, []int{http.StatusTooManyRequests}, written)
+	assert.Panics(t, func() { IP(1, time.Minute, WithErrorWriter(nil)) })
+}
+
+// Keyed installs no middleware, so it takes no error writer.
+func TestKeyedRefusesAnErrorWriter(t *testing.T) {
+	assert.Panics(t, func() {
+		Keyed("writer", 1, time.Minute, WithErrorWriter(func(http.ResponseWriter, *http.Request, int, string) {}))
+	})
 }

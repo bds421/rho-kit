@@ -152,6 +152,8 @@ app.New(...).With(ratelimit.IP(100, time.Minute))
 // when wrapping a specific route with a tighter cap than the baseline.
 // An IPv6 client counts by its /64 (WithIPv6Prefix to change it); a keyed
 // limiter keys an address by clientip.Key for the same count.
+// WithErrorWriter answers its 400, 429 and 503 in the service's own
+// error format, such as problem details (Retry-After is set first).
 
 // Any data/ratelimit.Limiter (gcra, tokenbucket, redis or a Fallback of
 // redis and memory), with the RateLimit-Policy / RateLimit fields:

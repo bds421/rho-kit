@@ -67,6 +67,8 @@ type Limiter struct {
 	shared limiter.Limiter
 	// exempt names requests the middleware passes without counting.
 	exempt func(*http.Request) bool
+	// writeError writes the middleware's own answers ([WithErrorWriter]).
+	writeError func(w http.ResponseWriter, r *http.Request, status int, message string)
 
 	life lifecycleState
 }
@@ -151,6 +153,18 @@ func WithExempt(exempt func(*http.Request) bool) LimiterOption {
 		panic("middleware/ratelimit: WithExempt requires a non-nil predicate")
 	}
 	return func(rl *Limiter) { rl.exempt = exempt }
+}
+
+// WithErrorWriter writes the answers [Middleware] gives itself (400 for a
+// client address it cannot read, 429 past the limit, 503 when the limiter
+// fails) in the service's own error format, such as RFC 9457 problem
+// details, in place of the kit's JSON error. Retry-After is set before
+// write is called. Panics if write is nil.
+func WithErrorWriter(write func(w http.ResponseWriter, r *http.Request, status int, message string)) LimiterOption {
+	if write == nil {
+		panic("middleware/ratelimit: WithErrorWriter requires a non-nil writer")
+	}
+	return func(rl *Limiter) { rl.writeError = write }
 }
 
 // WithMaxPerShard sets the per-shard LRU capacity for distinct client keys
@@ -452,25 +466,34 @@ func Middleware(rl *Limiter) func(http.Handler) http.Handler {
 			ip := rl.clientIP(r)
 			if ip == "" {
 				rl.observeDecision(rateLimitOutcomeInvalidClientIP)
-				httpx.WriteError(w, http.StatusBadRequest, "client IP could not be determined")
+				rl.answer(w, r, http.StatusBadRequest, "client IP could not be determined")
 				return
 			}
 			allowed, remaining, err := rl.Allow(r.Context(), ip)
 			if err != nil {
-				httpx.WriteError(w, http.StatusServiceUnavailable, "rate limit unavailable")
+				rl.answer(w, r, http.StatusServiceUnavailable, "rate limit unavailable")
 				return
 			}
 			if !allowed {
 				retryAfter := retryAfterSeconds(remaining)
 				rl.observeRetryAfter(float64(retryAfter))
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-				httpx.WriteError(w, http.StatusTooManyRequests, "rate limit exceeded")
+				rl.answer(w, r, http.StatusTooManyRequests, "rate limit exceeded")
 				return
 			}
 
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// answer writes one of the middleware's own answers ([WithErrorWriter]).
+func (rl *Limiter) answer(w http.ResponseWriter, r *http.Request, status int, message string) {
+	if rl.writeError != nil {
+		rl.writeError(w, r, status, message)
+		return
+	}
+	httpx.WriteError(w, status, message)
 }
 
 func (rl *Limiter) observeDecision(outcome string) {
