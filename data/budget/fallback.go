@@ -39,27 +39,41 @@ type Fallback struct {
 
 var _ Budget = (*Fallback)(nil)
 
-// Charge is one charge of a [Fallback]: its outcome and the budget that
-// took it.
+// ErrRefunded is returned by [Charge.Refund] for a charge refunded before.
+var ErrRefunded = errors.New("budget: charge already refunded")
+
+// Charge is one charge of a [Fallback]: its outcome, and the budget and
+// amount it took. Copies of a Charge share its refund.
 type Charge struct {
 	Allowed    bool
 	Remaining  int64
 	RetryAfter time.Duration
 
-	key    string
-	at     time.Time
-	budget Budget
+	key      string
+	amount   int64
+	at       time.Time
+	budget   Budget
+	refunded *atomic.Bool
 }
 
 // Refund credits amount of c back to the budget that took it, for the
-// period of the charge. A charge that was not allowed took nothing and
-// credits nothing. It answers [errors.ErrUnsupported] when that budget
-// cannot refund.
+// period of the charge, once: amount is capped at what the charge took,
+// and a second Refund credits nothing and answers [ErrRefunded]. A refund
+// that fails is not retried by a second call, since the budget may have
+// credited it anyway; that errs toward the cap. A charge that was not
+// allowed took nothing and credits nothing. It answers
+// [errors.ErrUnsupported] when that budget cannot refund.
 func (c Charge) Refund(ctx context.Context, amount int64) (remaining int64, err error) {
 	if !c.Allowed {
 		return c.Remaining, nil
 	}
-	remaining, ok, err := Refund(ctx, c.budget, c.key, amount, c.at)
+	if amount < 0 {
+		return 0, ErrInvalidAmount
+	}
+	if !c.refunded.CompareAndSwap(false, true) {
+		return 0, ErrRefunded
+	}
+	remaining, ok, err := Refund(ctx, c.budget, c.key, min(amount, c.amount), c.at)
 	if err == nil && !ok {
 		return 0, errors.ErrUnsupported
 	}
@@ -72,7 +86,7 @@ func (f *Fallback) Charge(ctx context.Context, key string, amount int64) (Charge
 	allowed, remaining, retryAfter, err := f.Shared.Consume(ctx, key, amount)
 	if err == nil {
 		f.up(ctx)
-		return Charge{Allowed: allowed, Remaining: remaining, RetryAfter: retryAfter, key: key, at: at, budget: f.Shared}, nil
+		return Charge{Allowed: allowed, Remaining: remaining, RetryAfter: retryAfter, key: key, amount: amount, at: at, budget: f.Shared, refunded: new(atomic.Bool)}, nil
 	}
 	if !f.fallsBack(ctx, err) {
 		return Charge{}, cmp.Or(ctx.Err(), err)
@@ -81,7 +95,7 @@ func (f *Fallback) Charge(ctx context.Context, key string, amount int64) (Charge
 	if err != nil {
 		return Charge{}, err
 	}
-	return Charge{Allowed: allowed, Remaining: remaining, RetryAfter: retryAfter, key: key, at: at, budget: f.Local}, nil
+	return Charge{Allowed: allowed, Remaining: remaining, RetryAfter: retryAfter, key: key, amount: amount, at: at, budget: f.Local, refunded: new(atomic.Bool)}, nil
 }
 
 // Consume charges as [Fallback.Charge] does, for callers that never

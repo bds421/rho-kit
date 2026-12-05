@@ -15,7 +15,7 @@
 - `Budget` interface: `Consume(ctx, key, amount)` + `Peek(ctx, key)`. Optional `Refunder` capability for two-phase reconciliation (estimate → actual usage): `Refund(ctx, key, amount, chargedAt)` credits the period of `chargedAt`, not "now".
 - `data/budget/memory` — single-process backend. Good for development, single-replica services.
 - `data/budget/redis` — atomic Lua, cross-instance, `WithRedisTime` for clock-skew-free fairness. **The production backend.** Caps must fit Lua's exact integer range.
-- `Fallback{Shared, Local}` — charges Shared (Redis) and, while it fails, Local (memory), logging the switch once, as `data/ratelimit.Fallback` does for limiters. `Charge` returns a `Charge` whose `Refund` credits the budget that took it; the plain `Refunder` is not implemented, since only the charge knows where it went.
+- `Fallback{Shared, Local}` — charges Shared (Redis) and, while it fails, Local (memory), logging the switch once, as `data/ratelimit.Fallback` does for limiters. `Charge` returns a `Charge` whose `Refund` credits the budget that took it, once and at most the charged amount (`ErrRefunded` after); the plain `Refunder` is not implemented, since only the charge knows where it went.
 - `httpx/middleware/budget` — inbound charge per request. Fails closed on missing/invalid keys (no key = no service). Rejects exhausted budgets with `429 + X-Budget-Remaining + Retry-After`.
 - `httpx/budget` — outbound `RoundTripper` with two-phase reconciliation (estimate up front, true-up after the call completes).
 

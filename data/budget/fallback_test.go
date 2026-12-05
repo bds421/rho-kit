@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,5 +119,49 @@ func TestAChargeOverTheCapRefundsNothing(t *testing.T) {
 	}
 	if _, ok, err := budget.Refund(t.Context(), f, "tenant-a", 1, time.Now()); ok || err != nil {
 		t.Fatalf("Fallback refunded without its charge: %v %v", ok, err)
+	}
+}
+
+func TestAChargeIsRefundedOnceAndAtMostWhatItTook(t *testing.T) {
+	var log bytes.Buffer
+	f, shared, _ := newFallback(t, &log)
+	c, err := f.Charge(t.Context(), "tenant-a", 2)
+	if err != nil || !c.Allowed || remaining(t, shared.Budget) != 1 {
+		t.Fatalf("charge: %+v %v", c, err)
+	}
+	if _, err := c.Refund(t.Context(), -1); !errors.Is(err, budget.ErrInvalidAmount) {
+		t.Fatalf("a negative refund: %v", err)
+	}
+	if _, err := f.Charge(t.Context(), "tenant-a", 1); err != nil || remaining(t, shared.Budget) != 0 {
+		t.Fatalf("a second charge: %v", err)
+	}
+	if _, err := c.Refund(t.Context(), 5); err != nil || remaining(t, shared.Budget) != 2 {
+		t.Fatalf("a refund over the charge credited more than it took: %v %d", err, remaining(t, shared.Budget))
+	}
+	copied := c
+	if _, err := copied.Refund(t.Context(), 1); !errors.Is(err, budget.ErrRefunded) || remaining(t, shared.Budget) != 2 {
+		t.Fatalf("a second refund: %v %d", err, remaining(t, shared.Budget))
+	}
+}
+
+func TestConcurrentRefundsOfOneChargeCreditOnce(t *testing.T) {
+	var log bytes.Buffer
+	f, shared, _ := newFallback(t, &log)
+	c, err := f.Charge(t.Context(), "tenant-a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var credited atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			if _, err := c.Refund(t.Context(), 1); err == nil {
+				credited.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if credited.Load() != 1 || remaining(t, shared.Budget) != 3 {
+		t.Fatalf("%d refunds credited, remaining %d", credited.Load(), remaining(t, shared.Budget))
 	}
 }

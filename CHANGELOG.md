@@ -11,7 +11,8 @@
   charge. The switch and the return are logged once each. An invalid key
   or amount, and a caller that has gone, do not switch. `Charge` returns
   a `Charge` whose `Refund` credits the budget that took it, for the
-  period of the charge; `Fallback` does not implement `Refunder`, so
+  period of the charge, once and at most the amount charged (a second
+  `Refund` answers `ErrRefunded`); `Fallback` does not implement `Refunder`, so
   `budget.Refund` reports it as unable to refund.
 
 ### auth/oauth2
@@ -35,8 +36,9 @@
   `StartMemoryMetricsCollector` on an interval (at once, then per tick;
   a failed sample keeps the last values); `app/redis.Module` runs it
   every 15 seconds. A cluster or ring client is not sampled. A user whose
-  ACL refuses `INFO` (NOPERM) stops sampling after the first refusal, so
-  only the roles allowed `INFO` report the server.
+  ACL refuses `INFO` (NOPERM) is not asked again, but the collector runs
+  until its context ends, so it never stops the service; only the roles
+  allowed `INFO` (`+info|memory` is enough) report the server.
 
 ## v2.74.0 — 2026-12-05
 
