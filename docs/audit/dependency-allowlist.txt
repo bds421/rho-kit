@@ -9,6 +9,10 @@
 # (pgx, go-redis, amqp091-go, nats.go, otelgrpc, google.golang.org/grpc).
 # Consumers that import only app/v2 no longer pull those in transitively.
 
+# Markus Nissl's own monotonic wall clock behind core clock.Fast;
+# approved by him on 2026-12-05.
+github.com/bds421/rho-mclock
+
 # Core crypto / token / validation primitives.
 aidanwoods.dev/go-paseto
 github.com/go-jose/go-jose/v4
