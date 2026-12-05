@@ -1,5 +1,5 @@
-github.com/bds421/rho-kit/core/v2 v2.74.0 h1:cuc19oFjhCRn9Ez41f9rCVxnGU+IuVpBDexPX0TpRvg=
-github.com/bds421/rho-kit/core/v2 v2.74.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/core/v2 v2.75.0 h1:K3oqqDmMU7bY5HT3PIrHUB7ciwhssvTdGQ9aNxJFqdk=
+github.com/bds421/rho-kit/core/v2 v2.75.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cenkalti/backoff/v5 v5.0.3 h1:ZN+IMa753KfX5hd8vVaMixjnqRZ3y8CuJKRKj1xcsSM=
