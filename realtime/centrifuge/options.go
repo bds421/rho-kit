@@ -123,6 +123,8 @@ type config struct {
 	publishManyConcurrency    int
 	clientSubscriptionLimit   int
 	backend                   BackendFactory
+	admission                 *admission
+	perUser                   perUserRate
 }
 
 // WithSubscriptionReadyObserver observes a successful native subscription after

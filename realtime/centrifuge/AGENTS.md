@@ -29,6 +29,9 @@
 - `ConnectionPolicyReply.Subscriptions` — channels the server subscribes a connection to as it connects (a personal channel, the channels of large audiences); no authorizer is asked and the client makes no subscribe call.
 - `Node.Subscribe` / `Node.Unsubscribe` / `Node.UnsubscribeAll`, `Connection.Subscribe` / `Unsubscribe` / `Channels` — change the subscriptions of open connections. The `Node` ones travel on the unacknowledged control channel: a hint, converged by the connect and refresh policies.
 - `Node.PublishMany(ctx, channels, data)` — one payload to many channels with bounded concurrency; returns the channels that failed.
+- `WithConnectRate(perSecond, burst)` — admits new connections on this node at a bounded rate and refuses the rest with too many requests (111), a temporary error on which SDKs reconnect after their backoff, so a deploy or an outage becomes a stream of reconnects. The check runs after the token is verified and before the connect policy: a client without a valid token spends no admission, and a refused one costs no policy call. An idle node holds at most `burst` admissions.
+- `WithConnectRatePerUser(perSecond, burst)` — a bucket per subject (the token's `sub`) before `WithConnectRate`'s bucket for everyone, so one account or one reused token cannot take the admissions others need; refused with the same temporary 111. At most 100,000 subjects are kept in memory, swept.
+- `Node.Drain(ctx, period)` — before `Stop`: stops admitting and ends the node's connections spread evenly over the period with the shutdown disconnect (3001), so they reconnect to other replicas as a stream; what is left when ctx ends goes at once.
 - `NewCoalescer(publish, interval)` — at most one message per channel and interval, the latest: the first at once, what follows at the interval's end. For hints about how something stands now (a position, a counter) on a channel with a large audience; a waiting message is lost with the process, so `Close` on shutdown. Publishes of one channel never overlap or overtake each other.
 - `WithChannelHistory(fn)` — broker history per channel for every server-side publish, so `WithSubscriptionRecovery` has something to recover.
 - `WithClientSubscriptionLimit(n)` — bounds client-side subscriptions apart from the server's; keep `WithClientChannelLimit` above both together.
@@ -46,7 +49,7 @@
 
 ## Observability
 
-- Metrics: `realtime_centrifuge_connects_total{outcome}`, `realtime_centrifuge_disconnects_total{reason}`, `realtime_centrifuge_subscribes_total{class}`, `realtime_centrifuge_publishes_total{class}`.
+- Metrics: `realtime_centrifuge_connects_total{outcome}` (accepted, rejected, refused: not admitted now, error), `realtime_centrifuge_disconnects_total{reason}`, `realtime_centrifuge_subscribes_total{class}`, `realtime_centrifuge_publishes_total{class}`.
 - centrifuge's internal metrics are NOT auto-registered; register them via `node.Underlying().GetMetrics(...)` if needed.
 
 ## Wire-protocol caveat

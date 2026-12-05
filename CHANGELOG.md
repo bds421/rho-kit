@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.76.0 — 2026-12-05
+
+### realtime/centrifuge
+
+- **feature: `WithConnectRate(perSecond, burst)` admits new connections
+  at a bounded rate.** A token bucket per node, full at `burst`; a
+  connection past it is refused with too many requests (111), a
+  temporary error on which the client SDKs reconnect after their
+  backoff, so a deploy or an outage reaches the database as a stream.
+  The check runs after the token is verified and before the connect
+  policy: a client without a valid token spends no admission. A rate of
+  zero or less admits everyone. Refusals count as the connect outcome
+  `refused`.
+- **feature: `WithConnectRatePerUser(perSecond, burst)` gives each subject
+  its share.** A bucket per subject (the token's `sub`), asked before
+  `WithConnectRate`'s bucket for everyone: one account with a valid
+  token, or one token used again and again, can no longer take the
+  admissions every other client needs. A subject past its share is
+  refused with the same 111 and spends nothing of the node's bucket. The
+  buckets are `data/ratelimit/tokenbucket`'s, at most 100,000 subjects,
+  swept; the module now requires `data/v2`.
+- **feature: `Node.Drain(ctx, period)` ends a node's connections spread
+  over a period.** Called before `Stop`, it refuses new connections and
+  disconnects the open ones evenly over `period` with the shutdown
+  disconnect (3001), on which clients reconnect to the other replicas;
+  what is left when ctx ends is disconnected at once.
+
 ## v2.75.0 — 2026-12-05
 
 ### data/budget

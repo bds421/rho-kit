@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/bds421/rho-kit/core/v2 v2.75.0
+	github.com/bds421/rho-kit/data/v2 v2.75.0
 	github.com/bds421/rho-kit/observability/v2 v2.75.0
 	github.com/bds421/rho-kit/runtime/v2 v2.75.0
 	github.com/bds421/rho-kit/security/v2 v2.75.0
@@ -17,6 +18,7 @@ require (
 
 require (
 	github.com/bds421/rho-kit/resilience/v2 v2.75.0 // indirect
+	github.com/bds421/rho-mclock v0.3.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v6 v6.0.1 // indirect
 	github.com/centrifugal/fdelta v0.0.3 // indirect
@@ -44,6 +46,7 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 

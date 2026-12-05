@@ -15,7 +15,9 @@ import (
 
 	cfg "github.com/centrifugal/centrifuge"
 
+	"github.com/bds421/rho-kit/core/v2/clock"
 	"github.com/bds421/rho-kit/core/v2/redact"
+	"github.com/bds421/rho-kit/data/v2/ratelimit/tokenbucket"
 	"github.com/bds421/rho-kit/runtime/v2/lifecycle"
 	"github.com/bds421/rho-kit/security/v2/jwtutil"
 )
@@ -57,6 +59,15 @@ type Node struct {
 	ownSubscriptions sync.Map
 	backend          BackendFactory
 	backendClose     func()
+
+	// admission bounds new connections (WithConnectRate) and draining
+	// refuses them all (Drain); now and wait are the clock, a test's own
+	// in admission_test.go.
+	admission *admission
+	perUser   *tokenbucket.Limiter
+	draining  atomic.Bool
+	now       clock.Func
+	wait      func(ctx context.Context, d time.Duration) error
 
 	// lifecycleMu serialises Start/Stop so check-then-act across the
 	// started/stopped atomics cannot leak a running node that Stop
@@ -132,7 +143,13 @@ func NewNode(opts ...Option) (*Node, error) {
 		publishManyConcurrency:    c.publishManyConcurrency,
 		clientSubscriptionLimit:   c.clientSubscriptionLimit,
 		backend:                   c.backend,
+		admission:                 c.admission,
+		now:                       clock.System(),
+		wait:                      waitContext,
 	}
+	// The subjects' buckets read the node's clock when they are asked, so a
+	// test's clock set after NewNode holds.
+	n.perUser = c.perUser.limiter(func() time.Time { return n.now() })
 
 	// Install kit-side callback wiring (connect auth, channel authz,
 	// metrics). Channel-level authz is configured via
@@ -244,6 +261,9 @@ func (n *Node) Stop(ctx context.Context) error {
 	err := n.node.Shutdown(ctx)
 	// Release backend connections after the native broker stopped using them.
 	n.closeBackend()
+	if n.perUser != nil {
+		_ = n.perUser.Close()
+	}
 	if err != nil {
 		return redact.WrapError("realtime/centrifuge: node shutdown", err)
 	}
@@ -360,6 +380,13 @@ func (n *Node) connecting(ctx context.Context, e cfg.ConnectEvent) (cfg.ConnectR
 	claims, err := n.verifyConnectToken(ctx, e.Token)
 	if err != nil {
 		return cfg.ConnectReply{}, err
+	}
+	// Admission after the token, before the policy: a client without a valid
+	// token spends no admission, so it cannot lock out those who have one,
+	// and verifying costs CPU only, while the policy may read a database.
+	if !n.admitted(ctx, claims.Subject) {
+		n.metrics.observeConnect(connectOutcomeRefused)
+		return cfg.ConnectReply{}, errConnectLater
 	}
 	policy := ConnectionPolicyReply{}
 	// Without a connect policy the token expiry is used unchanged; the

@@ -103,6 +103,8 @@ const (
 	connectOutcomeAccepted = "accepted"
 	connectOutcomeRejected = "rejected"
 	connectOutcomeError    = "error"
+	// connectOutcomeRefused: not admitted now (WithConnectRate, Drain).
+	connectOutcomeRefused = "refused"
 )
 
 const (
