@@ -124,8 +124,9 @@ upstream metric configuration. No protocol bytes are decoded to recover channels
 `WithSubscriptionRecovery(func(channel string) SubscriptionRecovery)` sets native
 `EnableRecovery`/`EnablePositioning`/`RecoveryMode` on the subscribe reply. It runs
 only after channel authorization succeeded; denied subscriptions never reach it
-and metrics are unchanged. Recovery needs broker history, so publish with
-`cfg.WithHistory(size, ttl)` (`Node.Publish` is a thin redacted wrapper over the
+and metrics are unchanged. Recovery needs broker history: `WithChannelHistory(func(channel string) ChannelHistory)`
+keeps it by channel for every server-side publish, and `cfg.WithHistory(size, ttl)`
+on one call overrides it (`Node.Publish` is a thin redacted wrapper over the
 native publish; it bypasses `WithPublishAuthorizer`, which governs client
 publishes). Recovered publications are part of the subscribe reply and are not
 seen by `WithPublicationWritePolicy`.
@@ -150,4 +151,50 @@ node, err := centrifuge.NewNode(
     })),
 )
 _, err = node.Publish("orders:42", payload, cfg.WithHistory(100, 10*time.Minute))
+```
+
+## Fan-out: personal channels and large audiences
+
+A client that subscribes to every channel it cares about repeats them all
+on each connect, and each asks the authorizer. Two server-side shapes avoid
+that, and one application can use both, choosing by the size of an audience:
+
+- **Many small audiences.** The connect policy returns
+  `ConnectionPolicyReply.Subscriptions` with one personal channel; the server
+  publishes to the recipients' channels with `Node.PublishMany(ctx, channels,
+  data)`, which runs at most `WithPublishManyConcurrency` (64) publishes at
+  once and returns the channels that failed, to retry.
+- **One large audience.** Its members are subscribed on the server side to a
+  channel of the audience: through `Subscriptions` when a connection opens,
+  and through `Node.Subscribe(userID, channel)` or `Connection.Subscribe` for
+  connections already open. One `Node.Publish` then reaches everyone.
+
+Server-side subscriptions ask no authorizer: the policy that made them
+vouches. `Node.Unsubscribe(userID, channel)` ends one user's subscription
+and `Node.UnsubscribeAll(channel)` everyone's, with the code on which client
+SDKs subscribe again, so each passes the authorizer anew. The `Node` calls
+travel on centrifuge's control channel, which is not acknowledged and may
+drop under load: treat them as hints, decide who receives a publication
+where it is published or authorized, and let the connect policy and a
+refresh policy (which gets the `Connection` and can compare
+`Connection.Channels()` with what it should hold) converge the rest.
+
+`WithClientSubscriptionLimit(n)` bounds the subscriptions a client opens
+itself and refuses the next one without closing the connection. The
+upstream `WithClientChannelLimit` counts server-side and client-side
+subscriptions together, and a server-side subscription past it disconnects
+the client: set it to the most the server subscribes plus `n`.
+
+```go
+node, err := centrifuge.NewNode(
+    centrifuge.WithJWTAuth(provider),
+    centrifuge.WithVerifiedConnectPolicy(func(ctx context.Context, _ cfg.ConnectEvent, claims jwtutil.Claims) (centrifuge.ConnectionPolicyReply, error) {
+        return centrifuge.ConnectionPolicyReply{Subscriptions: []string{"personal:" + claims.Subject}}, nil
+    }),
+    centrifuge.WithSubscribeAuthorizer(authorize),
+    centrifuge.WithSubscriptionRecovery(recoverPersonal),
+    centrifuge.WithChannelHistory(keepPersonal),
+    centrifuge.WithClientSubscriptionLimit(50),
+)
+failed, err := node.PublishMany(ctx, []string{"personal:u1", "personal:u2"}, payload)
 ```

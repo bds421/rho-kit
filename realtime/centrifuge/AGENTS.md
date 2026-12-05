@@ -26,13 +26,20 @@
 - `WithSubscriptionRecovery(fn)` — per-channel history recovery/positioning, applied after authorization succeeds. Publish with `cfg.WithHistory` (`Node.Publish`) so there is history to recover.
 - `WithBackend(factory)` / `RedisBackend(cfg)` — shared broker + presence manager for multiple replicas, built in `Start`, closed after `Stop`. Non-loopback Redis needs TLS + password unless `WithoutTLS`.
 - `Node.WebsocketHandler()` — returns `http.Handler` to mount at the centrifuge client's expected path (`/connection/websocket`). `WithAllowedOrigins(origins...)` sets the exact origins its upgrade accepts (default: Origin must match the request Host, which a reverse proxy breaks).
-- `Node.Underlying()` — escape hatch for RPC handlers, server-side subscriptions, history queries. DO NOT replace `OnConnecting` or `OnConnect`; channel authz is configured via the kit authorizer options.
+- `ConnectionPolicyReply.Subscriptions` — channels the server subscribes a connection to as it connects (a personal channel, the channels of large audiences); no authorizer is asked and the client makes no subscribe call.
+- `Node.Subscribe` / `Node.Unsubscribe` / `Node.UnsubscribeAll`, `Connection.Subscribe` / `Unsubscribe` / `Channels` — change the subscriptions of open connections. The `Node` ones travel on the unacknowledged control channel: a hint, converged by the connect and refresh policies.
+- `Node.PublishMany(ctx, channels, data)` — one payload to many channels with bounded concurrency; returns the channels that failed.
+- `WithChannelHistory(fn)` — broker history per channel for every server-side publish, so `WithSubscriptionRecovery` has something to recover.
+- `WithClientSubscriptionLimit(n)` — bounds client-side subscriptions apart from the server's; keep `WithClientChannelLimit` above both together.
+- `Node.Underlying()` — escape hatch for RPC handlers and history queries. DO NOT replace `OnConnecting` or `OnConnect`; channel authz is configured via the kit authorizer options.
 
 ## Common mistakes
 
 - **Skipping `WithJWTAuth` on a public-facing node** — connections will be anonymous. The kit allows it (some services genuinely want unauthenticated channels) but the omission is a security decision that needs to be deliberate.
 - **Skipping channel authorizers** — every client subscribe/publish is denied by default. Wire `WithSubscribeAuthorizer`/`WithPublishAuthorizer`, or intentionally opt into `WithOpenChannelsUnsafe` for public demos only.
 - **`ChannelClassifier` that returns the raw channel name** — explodes Prometheus cardinality. The kit's `safeClass` helper validates against `promutil.ValidateStaticLabelValue` and falls back to `OpaqueLabelValue` if the classifier misbehaves, but a classifier returning 1000+ distinct values still hurts query performance.
+- **One client subscription per conversation, room or document a user is in** — every connect repeats them all and each asks the authorizer. Subscribe the connection to one personal channel on the server side and publish to recipients with `PublishMany`; use a channel per audience only for large audiences.
+- **Relying on `Node.Subscribe`/`Unsubscribe` alone for access** — they are hints on the control channel. Decide who receives where you publish or authorize, and let the connect and refresh policies converge subscriptions.
 - **Calling `Stop` without prior `Start`** — previous bug, fixed: `Stop` is now a safe no-op when `Start` was never reached. `lifecycle.Runner` cleanup paths can call it freely.
 - **Replacing `Node.Underlying().OnConnecting` / `OnConnect` with custom logic** — bypasses the kit's JWT auth chain and channel authz/metrics. Always use kit options rather than replace.
 

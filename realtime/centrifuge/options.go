@@ -76,10 +76,20 @@ type VerifiedRefreshPolicy func(ctx context.Context, client Connection, event cf
 // ExpireAt zero preserves JWT expiry; a nonzero expiry may not extend it.
 // Context is used only on connect. Info may be exposed by presence features,
 // so do not place credentials or private session data there.
+//
+// Subscriptions are channels the server subscribes the connection to as it
+// connects, each with the recovery [WithSubscriptionRecovery] gives it; they
+// are used only on connect. No authorizer is asked for them: the policy,
+// which has just verified the connection, vouches. They do not count against
+// [WithClientSubscriptionLimit], but they do against the upstream
+// [WithClientChannelLimit], past which centrifuge refuses the connection.
+// A client SDK receives their publications on the connection itself, with
+// no subscribe call of its own, and recovers them on reconnect.
 type ConnectionPolicyReply struct {
-	Context  context.Context
-	Info     []byte
-	ExpireAt int64
+	Context       context.Context
+	Info          []byte
+	ExpireAt      int64
+	Subscriptions []string
 }
 
 // Option configures [NewNode].
@@ -109,6 +119,9 @@ type config struct {
 	clientChannelLimit        int
 	maxMessagesInFrame        int
 	subscriptionRecovery      func(channel string) SubscriptionRecovery
+	channelHistory            func(channel string) ChannelHistory
+	publishManyConcurrency    int
+	clientSubscriptionLimit   int
 	backend                   BackendFactory
 }
 

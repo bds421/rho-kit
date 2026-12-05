@@ -49,8 +49,14 @@ type Node struct {
 	publicationWritePolicy    func(Connection, PublicationWriteEvent) bool
 	maxMessagesInFrame        int
 	subscriptionRecovery      func(channel string) SubscriptionRecovery
-	backend                   BackendFactory
-	backendClose              func()
+	channelHistory            func(channel string) ChannelHistory
+	publishManyConcurrency    int
+	clientSubscriptionLimit   int
+	// ownSubscriptions are the channels each connection subscribed to
+	// itself, by client ID, for WithClientSubscriptionLimit.
+	ownSubscriptions sync.Map
+	backend          BackendFactory
+	backendClose     func()
 
 	// lifecycleMu serialises Start/Stop so check-then-act across the
 	// started/stopped atomics cannot leak a running node that Stop
@@ -122,6 +128,9 @@ func NewNode(opts ...Option) (*Node, error) {
 		publicationWritePolicy:    c.publicationWritePolicy,
 		maxMessagesInFrame:        c.maxMessagesInFrame,
 		subscriptionRecovery:      c.subscriptionRecovery,
+		channelHistory:            c.channelHistory,
+		publishManyConcurrency:    c.publishManyConcurrency,
+		clientSubscriptionLimit:   c.clientSubscriptionLimit,
 		backend:                   c.backend,
 	}
 
@@ -278,15 +287,16 @@ func (n *Node) closeBackend() {
 
 // Publish publishes data to channel through the node's broker (the shared
 // [Backend] when configured, so every replica's subscribers receive it).
-// Pass [cfg.WithHistory] to keep the publication in channel history for
-// subscribers with [WithSubscriptionRecovery]. Server-side publishes bypass
+// [WithChannelHistory], or a [cfg.WithHistory] option here, keeps the
+// publication in channel history for subscribers with
+// [WithSubscriptionRecovery]. Server-side publishes bypass
 // [WithPublishAuthorizer], which governs client publishes only; the caller
 // owns the decision to publish. Errors are redacted.
 func (n *Node) Publish(channel string, data []byte, opts ...cfg.PublishOption) (cfg.PublishResult, error) {
 	if channel == "" {
 		return cfg.PublishResult{}, errors.New("realtime/centrifuge: Publish requires a non-empty channel")
 	}
-	res, err := n.node.Publish(channel, data, opts...)
+	res, err := n.node.Publish(channel, data, n.publishOptions(channel, opts)...)
 	if err != nil {
 		return res, redact.WrapError("realtime/centrifuge: publish", err)
 	}
@@ -371,6 +381,7 @@ func (n *Node) connecting(ctx context.Context, e cfg.ConnectEvent) (cfg.ConnectR
 		Context:            n.writeContext(policyContext),
 		MaxMessagesInFrame: n.maxMessagesInFrame,
 		ClientSideRefresh:  n.refreshPolicy != nil,
+		Subscriptions:      n.connectSubscriptions(policy.Subscriptions),
 		Credentials: &cfg.Credentials{
 			UserID:   claims.Subject,
 			ExpireAt: expiry,
@@ -458,7 +469,15 @@ func (n *Node) connected(client *cfg.Client) {
 		}
 		cb(cfg.PublishReply{}, nil)
 	})
+	if n.clientSubscriptionLimit > 0 {
+		client.OnUnsubscribe(func(e cfg.UnsubscribeEvent) {
+			if !e.ServerSide {
+				n.forgetOwnSubscription(client.ID(), e.Channel)
+			}
+		})
+	}
 	client.OnDisconnect(func(e cfg.DisconnectEvent) {
+		n.ownSubscriptions.Delete(client.ID())
 		n.metrics.observeDisconnect(disconnectReason(e.Disconnect))
 		if n.disconnectObserver != nil {
 			n.disconnectObserver(Connection{client: client}, e)
@@ -480,6 +499,10 @@ func (n *Node) subscribe(client *cfg.Client, e cfg.SubscribeEvent, cb cfg.Subscr
 	n.metrics.observeSubscribe(n.classifier(e.Channel))
 	if err := n.authorizeChannel(client, e.Channel, n.subscribeAuthorizer); err != nil {
 		cb(cfg.SubscribeReply{}, err)
+		return
+	}
+	if !n.admitOwnSubscription(client, e.Channel) {
+		cb(cfg.SubscribeReply{}, cfg.ErrorLimitExceeded)
 		return
 	}
 	reply := cfg.SubscribeReply{Options: n.subscribeOptions(e.Channel)}

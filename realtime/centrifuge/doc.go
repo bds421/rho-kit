@@ -110,8 +110,27 @@
 // channel once authorization succeeded. [WithBackend] installs a shared
 // broker/presence manager (for example [RedisBackend]) during [Node.Start] so
 // several replicas deliver publications, history and presence to each other.
-// [Node.Publish] publishes server-side; pass centrifuge.WithHistory so
-// recovering subscribers have history to read.
+// [Node.Publish] publishes server-side; [WithChannelHistory] (or a
+// centrifuge.WithHistory option on the call) keeps what recovering
+// subscribers read.
+//
+// # Fan-out
+//
+// A connection that subscribes to every channel it cares about pays for
+// each on every connect. The node offers the two shapes that avoid it:
+//
+//   - Many small audiences: the connect policy subscribes each connection
+//     to one personal channel ([ConnectionPolicyReply.Subscriptions]), and
+//     the server publishes to the recipients' channels with
+//     [Node.PublishMany].
+//   - One large audience: its members are subscribed on the server side to
+//     a channel of the audience ([ConnectionPolicyReply.Subscriptions] for
+//     connections that open, [Node.Subscribe] and [Connection.Subscribe]
+//     for open ones), and one [Node.Publish] reaches them all.
+//
+// Server-side subscriptions ask no authorizer; [Node.Unsubscribe] and
+// [Node.UnsubscribeAll] end subscriptions when access changes.
+// [WithClientSubscriptionLimit] bounds what a client subscribes itself.
 //
 // # When centrifuge is NOT the right answer
 //
