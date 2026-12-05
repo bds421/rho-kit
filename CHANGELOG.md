@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.73.0 — 2026-12-05
+
+### realtime/centrifuge
+
+- **feature: the server chooses what a connection receives.** A connect
+  policy names channels in `ConnectionPolicyReply.Subscriptions`, and the
+  connection is subscribed to them as it connects, with the recovery the
+  channel's policy gives; channels the client asks for at connect are not
+  read. `Node.Subscribe` and `Node.Unsubscribe` add and remove a channel on
+  every connection of a user ID, whatever scope a connection was given and
+  without an authorizer; `Node.UnsubscribeAll` ends a channel for everyone.
+  `Connection.Subscribe`, `Unsubscribe` and `Channels` act on one
+  connection, for a refresh policy that converges its channels; a channel
+  the connection already holds is left as it is.
+- **feature: `Node.PublishMany` publishes one message to many channels**
+  with bounded concurrency (64 by default), and returns the channels that
+  failed with each distinct error once. `WithChannelHistory` keeps broker
+  history per channel on every server-side publish; it and
+  `WithSubscriptionRecovery` must be safe for concurrent use.
+- **feature: `WithClientSubscriptionLimit` caps the subscriptions a client
+  makes itself**, apart from those the server makes. A subscribe counts from
+  its admission until it ends or fails, so subscribing at once cannot pass
+  the cap, and a connection that has gone leaves no count behind.
+
 ## v2.72.0 — 2026-12-05
 
 ### httpx/middleware/ratelimit, app/ratelimit, httpx/middleware/clientip
