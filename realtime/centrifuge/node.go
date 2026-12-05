@@ -507,7 +507,8 @@ func (n *Node) subscribe(client *cfg.Client, e cfg.SubscribeEvent, cb cfg.Subscr
 		cb(cfg.SubscribeReply{}, err)
 		return
 	}
-	if !n.admitOwnSubscription(client, e.Channel) {
+	attempt, admitted := n.admitOwnSubscription(client, e.Channel)
+	if !admitted {
 		cb(cfg.SubscribeReply{}, cfg.ErrorLimitExceeded)
 		return
 	}
@@ -521,7 +522,7 @@ func (n *Node) subscribe(client *cfg.Client, e cfg.SubscribeEvent, cb cfg.Subscr
 	reply.SubscriptionReady = ready
 	cb(reply, nil)
 	if n.clientSubscriptionLimit > 0 {
-		n.settleOwnSubscription(client, e.Channel, ready)
+		n.settleOwnSubscription(client, e.Channel, attempt, ready)
 	}
 	if n.subscriptionReadyObserver != nil && !alreadySubscribed {
 		n.observeSubscriptionReady(client, e.Channel, ready)

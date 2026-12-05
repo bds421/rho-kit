@@ -241,19 +241,21 @@ func (c Connection) Unsubscribe(channel string) {
 }
 
 // ownSet is the channels one connection subscribed to itself, those whose
-// subscribe is still in progress included. closed says the connection has
-// gone: nothing is admitted to it any more.
+// subscribe is still in progress included, each with the token of the
+// subscribe attempt that counted it. closed says the connection has gone:
+// nothing is admitted to it any more.
 type ownSet struct {
 	mu       sync.Mutex
 	closed   bool
-	channels map[string]struct{}
+	next     uint64
+	channels map[string]uint64
 }
 
 // trackOwnSubscriptions starts counting a connection's own subscriptions;
 // the connect handler calls it, before the client can subscribe.
 func (n *Node) trackOwnSubscriptions(clientID string) {
 	if n.clientSubscriptionLimit > 0 {
-		n.ownSubscriptions.Store(clientID, &ownSet{channels: map[string]struct{}{}})
+		n.ownSubscriptions.Store(clientID, &ownSet{channels: map[string]uint64{}})
 	}
 }
 
@@ -275,41 +277,46 @@ func (n *Node) forgetOwnSubscriptions(clientID string) {
 // admitOwnSubscription counts a client-side subscription to channel and
 // reports whether it fits [WithClientSubscriptionLimit]. A channel counts
 // from here on, while its subscribe is still in progress too, until the
-// subscription ends ([Node.forgetOwnSubscription]) or its subscribe turns
-// out to have failed: subscribes at the same moment cannot pass the limit
-// together. A repeated subscribe to a counted channel is admitted and
-// counts once. A connection that is not tracked, because it has gone, is
-// refused; the set is only ever created by the connect handler, so a
-// late admission leaves nothing behind.
-func (n *Node) admitOwnSubscription(client *cfg.Client, channel string) bool {
+// subscription ends ([Node.forgetOwnSubscription]) or this attempt turns
+// out to have failed ([Node.settleOwnSubscription]): subscribes at the
+// same moment cannot pass the limit together.
+//
+// The token names this attempt as the one that counted the channel. A
+// repeated subscribe to a counted channel is admitted, counts once and
+// gets no token (zero): it does not own the count and cannot remove it.
+// A connection that is not tracked, because it has gone, is refused; the
+// set is only ever created by the connect handler, so a late admission
+// leaves nothing behind.
+func (n *Node) admitOwnSubscription(client *cfg.Client, channel string) (token uint64, admitted bool) {
 	if n.clientSubscriptionLimit <= 0 {
-		return true
+		return 0, true
 	}
 	if client == nil {
-		return false
+		return 0, false
 	}
 	value, ok := n.ownSubscriptions.Load(client.ID())
 	if !ok {
-		return false
+		return 0, false
 	}
 	own, _ := value.(*ownSet)
 	own.mu.Lock()
 	defer own.mu.Unlock()
 	if own.closed {
-		return false
+		return 0, false
 	}
 	if _, held := own.channels[channel]; held {
-		return true
+		return 0, true
 	}
 	if len(own.channels) >= n.clientSubscriptionLimit {
-		return false
+		return 0, false
 	}
-	own.channels[channel] = struct{}{}
-	return true
+	own.next++
+	own.channels[channel] = own.next
+	return own.next, true
 }
 
-// forgetOwnSubscription stops counting a client-side subscription: it
-// ended, or its subscribe failed.
+// forgetOwnSubscription stops counting a client-side subscription that
+// ended, whichever attempt had counted it.
 func (n *Node) forgetOwnSubscription(clientID, channel string) {
 	value, ok := n.ownSubscriptions.Load(clientID)
 	if !ok {
@@ -321,13 +328,27 @@ func (n *Node) forgetOwnSubscription(clientID, channel string) {
 	delete(own.channels, channel)
 }
 
-// settleOwnSubscription stops counting channel once its subscribe has
-// finished without a subscription. Upstream closes ready on success and on
-// failure; until then the channel stays counted.
-func (n *Node) settleOwnSubscription(client *cfg.Client, channel string, ready <-chan struct{}) {
+// settleOwnSubscription stops counting channel once the subscribe attempt
+// that counted it (token) has finished without a subscription. Upstream
+// closes ready on success and on failure; until then the channel stays
+// counted. Only the attempt that still owns the count removes it, and the
+// check and the removal are one step under the set's lock: an attempt
+// that failed cannot take away the count of a later one that is still in
+// progress on the same channel.
+func (n *Node) settleOwnSubscription(client *cfg.Client, channel string, token uint64, ready <-chan struct{}) {
+	if token == 0 {
+		return
+	}
 	settle := func() {
-		if !client.IsSubscribed(channel) {
-			n.forgetOwnSubscription(client.ID(), channel)
+		value, ok := n.ownSubscriptions.Load(client.ID())
+		if !ok {
+			return
+		}
+		own, _ := value.(*ownSet)
+		own.mu.Lock()
+		defer own.mu.Unlock()
+		if own.channels[channel] == token && !client.IsSubscribed(channel) {
+			delete(own.channels, channel)
 		}
 	}
 	select {

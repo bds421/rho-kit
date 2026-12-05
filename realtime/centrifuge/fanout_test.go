@@ -291,9 +291,16 @@ func connectedFixture(t *testing.T, opts ...Option) (*Node, Connection, *websock
 	return n, <-seen, conn, ctx, gone
 }
 
+// admits reports whether the node admits the connection a subscription of
+// its own to channel.
+func admits(n *Node, c Connection, channel string) bool {
+	_, ok := n.admitOwnSubscription(c.client, channel)
+	return ok
+}
+
 func TestAnAdmissionAfterDisconnectLeavesNothingBehind(t *testing.T) {
 	n, server, conn, ctx, gone := connectedFixture(t, WithClientSubscriptionLimit(2))
-	if !n.admitOwnSubscription(server.client, "room:1") {
+	if !admits(n, server, "room:1") {
 		t.Fatal("an open connection's first subscription was refused")
 	}
 	if got := ownSubscriptionSets(n); got != 1 {
@@ -308,7 +315,7 @@ func TestAnAdmissionAfterDisconnectLeavesNothingBehind(t *testing.T) {
 		t.Fatal("the node never saw the disconnect")
 	}
 	// A subscribe that was still on its way when the connection went.
-	if n.admitOwnSubscription(server.client, "room:2") {
+	if admits(n, server, "room:2") {
 		t.Error("a connection that has gone was admitted a subscription")
 	}
 	n.forgetOwnSubscription(server.ID(), "room:1")
@@ -323,7 +330,7 @@ func TestSubscribesAtTheSameMomentCannotPassTheLimit(t *testing.T) {
 	// None of these has subscribed yet: each counts while it is in progress.
 	admitted := make(chan bool, 32)
 	for i := range cap(admitted) {
-		go func() { admitted <- n.admitOwnSubscription(server.client, "room:"+string(rune('a'+i))) }()
+		go func() { admitted <- admits(n, server, "room:"+string(rune('a'+i))) }()
 	}
 	count := 0
 	for range cap(admitted) {
@@ -335,26 +342,67 @@ func TestSubscribesAtTheSameMomentCannotPassTheLimit(t *testing.T) {
 		t.Fatalf("%d subscriptions admitted at once, want %d", count, limit)
 	}
 	// Still none is subscribed, and the next is refused all the same.
-	if n.admitOwnSubscription(server.client, "room:next") {
+	if admits(n, server, "room:next") {
 		t.Error("a subscription past the limit was admitted while the others were in progress")
 	}
 }
 
 func TestAFailedSubscribeMakesRoomAgain(t *testing.T) {
 	n, server, _, _, _ := connectedFixture(t, WithClientSubscriptionLimit(1))
-	if !n.admitOwnSubscription(server.client, "room:1") {
-		t.Fatal("the first subscription was refused")
+	done := make(chan struct{})
+	close(done)
+	first, ok := n.admitOwnSubscription(server.client, "room:1")
+	if !ok || first == 0 {
+		t.Fatalf("the first subscription: token %d, admitted %v", first, ok)
 	}
 	// Its subscribe finished without a subscription.
-	ready := make(chan struct{})
-	close(ready)
-	n.settleOwnSubscription(server.client, "room:1", ready)
-	if !n.admitOwnSubscription(server.client, "room:2") {
-		t.Error("a failed subscribe kept its place")
+	n.settleOwnSubscription(server.client, "room:1", first, done)
+	second, ok := n.admitOwnSubscription(server.client, "room:2")
+	if !ok {
+		t.Fatal("a failed subscribe kept its place")
 	}
 	// One still in progress keeps it.
-	n.settleOwnSubscription(server.client, "room:2", make(chan struct{}))
-	if n.admitOwnSubscription(server.client, "room:3") {
+	n.settleOwnSubscription(server.client, "room:2", second, make(chan struct{}))
+	if admits(n, server, "room:3") {
 		t.Error("a subscribe in progress gave up its place")
+	}
+}
+
+// A subscribe that failed settles late, after another subscribe to the
+// same channel was admitted and is still in progress: the late one must
+// not take the other's place away.
+func TestALateSettleDoesNotRemoveALaterAttemptsCount(t *testing.T) {
+	n, server, _, _, _ := connectedFixture(t, WithClientSubscriptionLimit(1))
+	done := make(chan struct{})
+	close(done)
+	a, ok := n.admitOwnSubscription(server.client, "room:1")
+	if !ok {
+		t.Fatal("attempt A was refused")
+	}
+	// A failed and its place was given up; B is admitted to the same
+	// channel and is still subscribing.
+	n.forgetOwnSubscription(server.ID(), "room:1")
+	b, ok := n.admitOwnSubscription(server.client, "room:1")
+	if !ok || b == a {
+		t.Fatalf("attempt B: token %d (A had %d), admitted %v", b, a, ok)
+	}
+	// Now A's settle runs.
+	n.settleOwnSubscription(server.client, "room:1", a, done)
+	if admits(n, server, "room:2") {
+		t.Fatal("A's late settle removed B's count: the limit was passed")
+	}
+	// A repeated subscribe to the counted channel owns nothing either.
+	again, ok := n.admitOwnSubscription(server.client, "room:1")
+	if !ok || again != 0 {
+		t.Fatalf("a repeated subscribe: token %d, admitted %v, want no token", again, ok)
+	}
+	n.settleOwnSubscription(server.client, "room:1", again, done)
+	if admits(n, server, "room:2") {
+		t.Fatal("a repeated subscribe's settle removed the count")
+	}
+	// B's own settle, failed, does.
+	n.settleOwnSubscription(server.client, "room:1", b, done)
+	if !admits(n, server, "room:2") {
+		t.Error("B's own failed subscribe kept its place")
 	}
 }
