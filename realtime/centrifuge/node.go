@@ -458,6 +458,7 @@ func (n *Node) applyConnectPolicy(ctx context.Context, e cfg.ConnectEvent, claim
 // connected wires a connected client's subscribe, publish, disconnect and
 // refresh handling.
 func (n *Node) connected(client *cfg.Client) {
+	n.trackOwnSubscriptions(client.ID())
 	client.OnSubscribe(func(e cfg.SubscribeEvent, cb cfg.SubscribeCallback) {
 		n.subscribe(client, e, cb)
 	})
@@ -477,7 +478,7 @@ func (n *Node) connected(client *cfg.Client) {
 		})
 	}
 	client.OnDisconnect(func(e cfg.DisconnectEvent) {
-		n.ownSubscriptions.Delete(client.ID())
+		n.forgetOwnSubscriptions(client.ID())
 		n.metrics.observeDisconnect(disconnectReason(e.Disconnect))
 		if n.disconnectObserver != nil {
 			n.disconnectObserver(Connection{client: client}, e)
@@ -487,6 +488,11 @@ func (n *Node) connected(client *cfg.Client) {
 		client.OnRefresh(func(e cfg.RefreshEvent, cb cfg.RefreshCallback) {
 			n.refresh(client, e, cb)
 		})
+	}
+	// A connection that closed before its disconnect handler was set never
+	// reports it: drop what was tracked for it here.
+	if client.Context().Err() != nil {
+		n.forgetOwnSubscriptions(client.ID())
 	}
 	if n.connectObserver != nil {
 		n.connectObserver(Connection{client: client})
@@ -506,7 +512,7 @@ func (n *Node) subscribe(client *cfg.Client, e cfg.SubscribeEvent, cb cfg.Subscr
 		return
 	}
 	reply := cfg.SubscribeReply{Options: n.subscribeOptions(e.Channel)}
-	if n.subscriptionReadyObserver == nil {
+	if n.subscriptionReadyObserver == nil && n.clientSubscriptionLimit <= 0 {
 		cb(reply, nil)
 		return
 	}
@@ -514,7 +520,10 @@ func (n *Node) subscribe(client *cfg.Client, e cfg.SubscribeEvent, cb cfg.Subscr
 	alreadySubscribed := slices.Contains(client.Channels(), e.Channel)
 	reply.SubscriptionReady = ready
 	cb(reply, nil)
-	if !alreadySubscribed {
+	if n.clientSubscriptionLimit > 0 {
+		n.settleOwnSubscription(client, e.Channel, ready)
+	}
+	if n.subscriptionReadyObserver != nil && !alreadySubscribed {
 		n.observeSubscriptionReady(client, e.Channel, ready)
 	}
 }

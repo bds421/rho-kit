@@ -240,34 +240,66 @@ func (c Connection) Unsubscribe(channel string) {
 	}
 }
 
-// ownSet is the channels one connection subscribed to itself.
+// ownSet is the channels one connection subscribed to itself, those whose
+// subscribe is still in progress included. closed says the connection has
+// gone: nothing is admitted to it any more.
 type ownSet struct {
 	mu       sync.Mutex
+	closed   bool
 	channels map[string]struct{}
 }
 
-// admitOwnSubscription records a client-side subscription to channel and
-// reports whether it fits [WithClientSubscriptionLimit]. Channels the
-// connection no longer holds are dropped first, so a subscribe that
-// failed after it was admitted does not count for good. A repeated
-// subscribe to a channel it holds is admitted.
+// trackOwnSubscriptions starts counting a connection's own subscriptions;
+// the connect handler calls it, before the client can subscribe.
+func (n *Node) trackOwnSubscriptions(clientID string) {
+	if n.clientSubscriptionLimit > 0 {
+		n.ownSubscriptions.Store(clientID, &ownSet{channels: map[string]struct{}{}})
+	}
+}
+
+// forgetOwnSubscriptions ends the count of a connection that has gone. The
+// set is closed under its lock before it leaves the map, so an admission
+// that still holds it is refused instead of counting for nobody.
+func (n *Node) forgetOwnSubscriptions(clientID string) {
+	value, ok := n.ownSubscriptions.LoadAndDelete(clientID)
+	if !ok {
+		return
+	}
+	own, _ := value.(*ownSet)
+	own.mu.Lock()
+	own.closed = true
+	own.channels = nil
+	own.mu.Unlock()
+}
+
+// admitOwnSubscription counts a client-side subscription to channel and
+// reports whether it fits [WithClientSubscriptionLimit]. A channel counts
+// from here on, while its subscribe is still in progress too, until the
+// subscription ends ([Node.forgetOwnSubscription]) or its subscribe turns
+// out to have failed: subscribes at the same moment cannot pass the limit
+// together. A repeated subscribe to a counted channel is admitted and
+// counts once. A connection that is not tracked, because it has gone, is
+// refused; the set is only ever created by the connect handler, so a
+// late admission leaves nothing behind.
 func (n *Node) admitOwnSubscription(client *cfg.Client, channel string) bool {
-	if n.clientSubscriptionLimit <= 0 || client == nil {
+	if n.clientSubscriptionLimit <= 0 {
 		return true
 	}
-	value, _ := n.ownSubscriptions.LoadOrStore(client.ID(), &ownSet{channels: map[string]struct{}{}})
+	if client == nil {
+		return false
+	}
+	value, ok := n.ownSubscriptions.Load(client.ID())
+	if !ok {
+		return false
+	}
 	own, _ := value.(*ownSet)
 	own.mu.Lock()
 	defer own.mu.Unlock()
+	if own.closed {
+		return false
+	}
 	if _, held := own.channels[channel]; held {
 		return true
-	}
-	if len(own.channels) >= n.clientSubscriptionLimit {
-		for held := range own.channels {
-			if !client.IsSubscribed(held) {
-				delete(own.channels, held)
-			}
-		}
 	}
 	if len(own.channels) >= n.clientSubscriptionLimit {
 		return false
@@ -276,7 +308,8 @@ func (n *Node) admitOwnSubscription(client *cfg.Client, channel string) bool {
 	return true
 }
 
-// forgetOwnSubscription drops a client-side subscription that ended.
+// forgetOwnSubscription stops counting a client-side subscription: it
+// ended, or its subscribe failed.
 func (n *Node) forgetOwnSubscription(clientID, channel string) {
 	value, ok := n.ownSubscriptions.Load(clientID)
 	if !ok {
@@ -286,4 +319,27 @@ func (n *Node) forgetOwnSubscription(clientID, channel string) {
 	own.mu.Lock()
 	defer own.mu.Unlock()
 	delete(own.channels, channel)
+}
+
+// settleOwnSubscription stops counting channel once its subscribe has
+// finished without a subscription. Upstream closes ready on success and on
+// failure; until then the channel stays counted.
+func (n *Node) settleOwnSubscription(client *cfg.Client, channel string, ready <-chan struct{}) {
+	settle := func() {
+		if !client.IsSubscribed(channel) {
+			n.forgetOwnSubscription(client.ID(), channel)
+		}
+	}
+	select {
+	case <-ready:
+		settle()
+	default:
+		go func() {
+			select {
+			case <-ready:
+				settle()
+			case <-client.Context().Done():
+			}
+		}()
+	}
 }

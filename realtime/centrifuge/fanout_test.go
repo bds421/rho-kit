@@ -268,3 +268,93 @@ func TestFanoutOptionPanics(t *testing.T) {
 		}()
 	}
 }
+
+// ownSubscriptionSets counts the connections whose own subscriptions are
+// tracked.
+func ownSubscriptionSets(n *Node) int {
+	count := 0
+	n.ownSubscriptions.Range(func(any, any) bool { count++; return true })
+	return count
+}
+
+// connectedFixture connects a client and returns its server-side handle
+// and a channel closed once the node has seen it disconnect.
+func connectedFixture(t *testing.T, opts ...Option) (*Node, Connection, *websocket.Conn, context.Context, <-chan struct{}) {
+	t.Helper()
+	seen := make(chan Connection, 1)
+	gone := make(chan struct{})
+	n, sign := fanoutNode(t, append(opts,
+		WithConnectObserver(func(c Connection) { seen <- c }),
+		WithDisconnectObserver(func(Connection, cfg.DisconnectEvent) { close(gone) }))...)
+	conn, ctx := fixtureSocket(t, n)
+	connectFixture(t, ctx, conn, sign(fixtureSubject))
+	return n, <-seen, conn, ctx, gone
+}
+
+func TestAnAdmissionAfterDisconnectLeavesNothingBehind(t *testing.T) {
+	n, server, conn, ctx, gone := connectedFixture(t, WithClientSubscriptionLimit(2))
+	if !n.admitOwnSubscription(server.client, "room:1") {
+		t.Fatal("an open connection's first subscription was refused")
+	}
+	if got := ownSubscriptionSets(n); got != 1 {
+		t.Fatalf("%d tracked connections, want 1", got)
+	}
+	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gone:
+	case <-ctx.Done():
+		t.Fatal("the node never saw the disconnect")
+	}
+	// A subscribe that was still on its way when the connection went.
+	if n.admitOwnSubscription(server.client, "room:2") {
+		t.Error("a connection that has gone was admitted a subscription")
+	}
+	n.forgetOwnSubscription(server.ID(), "room:1")
+	if got := ownSubscriptionSets(n); got != 0 {
+		t.Errorf("%d tracked connections after the disconnect, want none", got)
+	}
+}
+
+func TestSubscribesAtTheSameMomentCannotPassTheLimit(t *testing.T) {
+	const limit = 3
+	n, server, _, _, _ := connectedFixture(t, WithClientSubscriptionLimit(limit))
+	// None of these has subscribed yet: each counts while it is in progress.
+	admitted := make(chan bool, 32)
+	for i := range cap(admitted) {
+		go func() { admitted <- n.admitOwnSubscription(server.client, "room:"+string(rune('a'+i))) }()
+	}
+	count := 0
+	for range cap(admitted) {
+		if <-admitted {
+			count++
+		}
+	}
+	if count != limit {
+		t.Fatalf("%d subscriptions admitted at once, want %d", count, limit)
+	}
+	// Still none is subscribed, and the next is refused all the same.
+	if n.admitOwnSubscription(server.client, "room:next") {
+		t.Error("a subscription past the limit was admitted while the others were in progress")
+	}
+}
+
+func TestAFailedSubscribeMakesRoomAgain(t *testing.T) {
+	n, server, _, _, _ := connectedFixture(t, WithClientSubscriptionLimit(1))
+	if !n.admitOwnSubscription(server.client, "room:1") {
+		t.Fatal("the first subscription was refused")
+	}
+	// Its subscribe finished without a subscription.
+	ready := make(chan struct{})
+	close(ready)
+	n.settleOwnSubscription(server.client, "room:1", ready)
+	if !n.admitOwnSubscription(server.client, "room:2") {
+		t.Error("a failed subscribe kept its place")
+	}
+	// One still in progress keeps it.
+	n.settleOwnSubscription(server.client, "room:2", make(chan struct{}))
+	if n.admitOwnSubscription(server.client, "room:3") {
+		t.Error("a subscribe in progress gave up its place")
+	}
+}
