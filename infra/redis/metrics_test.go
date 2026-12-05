@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,15 +306,16 @@ func TestStartMemoryMetricsCollector_SamplesAtOnceAndStopsOnCancel(t *testing.T)
 	assert.Equal(t, float64(0), testutil.ToFloat64(m.memoryMax.WithLabelValues("cache")))
 }
 
-// noInfo refuses INFO as a server does to an ACL user without it.
-type noInfo struct{ asked *int }
+// noInfo refuses INFO as a server does to an ACL user without it, and
+// counts each INFO in asked.
+type noInfo struct{ asked *atomic.Int32 }
 
 func (noInfo) DialHook(next goredis.DialHook) goredis.DialHook { return next }
 
 func (h noInfo) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	return func(ctx context.Context, cmd goredis.Cmder) error {
 		if _, ok := cmd.(*goredis.InfoCmd); ok {
-			*h.asked++
+			h.asked.Add(1)
 			err := errors.New("NOPERM User work has no permissions to run the 'info' command")
 			cmd.SetErr(err)
 			return err
@@ -326,19 +328,33 @@ func (noInfo) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.Proc
 	return next
 }
 
-func TestStartMemoryMetricsCollector_StopsForAUserWithoutInfo(t *testing.T) {
+// A user refused INFO is asked once, and the collector keeps running until
+// its context ends: a lifecycle component that returned would shut the
+// service down.
+func TestStartMemoryMetricsCollector_AsksAUserWithoutInfoOnceAndWaits(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	var asked int
+	var asked atomic.Int32
 	client.AddHook(noInfo{&asked})
 
-	StartMemoryMetricsCollector(t.Context(), client, "cache", time.Millisecond, freshPoolMetrics(t))
-	assert.Equal(t, 1, asked, "returns after the first refusal")
-}
-
-// freshPoolMetrics picks Metrics on a fresh registry.
-func freshPoolMetrics(t *testing.T) PoolCollectorOption {
-	t.Helper()
-	return WithPoolMetrics(NewMetrics(WithRegisterer(prometheus.NewRegistry())))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		StartMemoryMetricsCollector(ctx, client, "cache", time.Millisecond, WithPoolMetrics(NewMetrics(WithRegisterer(prometheus.NewRegistry()))))
+		close(done)
+	}()
+	require.Eventually(t, func() bool { return asked.Load() == 1 }, 5*time.Second, time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("the collector returned before its context ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	assert.Equal(t, int32(1), asked.Load(), "a refused user is not asked again")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the collector did not return when its context ended")
+	}
 }

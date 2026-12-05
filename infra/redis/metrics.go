@@ -359,9 +359,10 @@ func collectMemoryMetrics(ctx context.Context, m *Metrics, client redis.Universa
 // StartMemoryMetricsCollector samples INFO memory at the given interval
 // ([CollectMemoryMetrics]); a failed sample keeps the previous values,
 // since redis_connection_healthy reports an unreachable server. It blocks
-// until ctx is cancelled — call with go. A user the server refuses INFO
-// (NOPERM, an ACL without it) is not asked again: it returns at once, and
-// another role with INFO can report the server. [WithPoolMetrics] picks the
+// until ctx is cancelled and returns only then, so it can run as a
+// lifecycle component — call with go. A user the server refuses INFO
+// (NOPERM, an ACL without it) is not asked again: it waits for ctx, and
+// another role with INFO reports the server. [WithPoolMetrics] picks the
 // Metrics instance as for the pool collector. Panics if the instance name
 // or interval is invalid.
 func StartMemoryMetricsCollector(ctx context.Context, client redis.UniversalClient, instance string, interval time.Duration, opts ...PoolCollectorOption) {
@@ -383,6 +384,9 @@ func StartMemoryMetricsCollector(ctx context.Context, client redis.UniversalClie
 	defer ticker.Stop()
 	for {
 		if err := collectMemoryMetrics(ctx, cfg.metrics, client, instance); redis.IsPermissionError(err) {
+			// Wait rather than return: a lifecycle component that returns
+			// shuts the service down.
+			<-ctx.Done()
 			return
 		}
 		select {
