@@ -218,7 +218,7 @@ message for a quiet channel at once and then at most one per interval, the
 latest; a burst costs one publish per interval and its last message is
 always sent. `WithCoalescerErrorHandler` hears of a publish that failed at
 an interval's end, when no caller is left. A waiting message lives in the
-process: call `Flush` on shutdown, and use it only for hints that a later
+process: call `Close` on shutdown, after which every message goes out at once, and use it only for hints that a later
 message or a read of the source repairs. Each replica coalesces what it
 publishes.
 
