@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.73.0 h1:EZIcfPRydWA/5B6pksaLp2ZBdUnoZWeqm7HpNqOoJk0=
-github.com/bds421/rho-kit/core/v2 v2.73.0/go.mod h1:D8jII0hT47qkZrbRNA+AVmGm7XJJfkNS2ctTEqEF4Jo=
-github.com/bds421/rho-kit/crypto/v2 v2.73.0 h1:1EoDn8KGgaa13jIEqBGl5f5gSGZCY3CXHRUp8tU178E=
-github.com/bds421/rho-kit/crypto/v2 v2.73.0/go.mod h1:TgH/v4BEqhq9hhKzgMmcPi0jPEhB2+S9GZIxZkRvRnM=
+github.com/bds421/rho-kit/core/v2 v2.74.0 h1:cuc19oFjhCRn9Ez41f9rCVxnGU+IuVpBDexPX0TpRvg=
+github.com/bds421/rho-kit/core/v2 v2.74.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/crypto/v2 v2.74.0 h1:IerVz32Y6oc+d7IlE8qrVkcYgFLU4SgYi+h/wjnd8iw=
+github.com/bds421/rho-kit/crypto/v2 v2.74.0/go.mod h1:aUIaqGPoN3q0lLZg5rJc9uG25W9L3moKhGN43N5OFD0=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/c2sp/wycheproof v0.0.0-20260105152342-fca0d3ba9f12 h1:C34LW7dhWgjAaAOdNB8z2UCyJsXDjC6UTILljHuqOlI=
