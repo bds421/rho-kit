@@ -207,7 +207,9 @@ var (
 	// ErrNonceMismatch is returned when the ID token's nonce claim
 	// doesn't match the one we issued.
 	ErrNonceMismatch = errors.New("oauth2: id_token nonce mismatch")
-	// ErrCodeExchange wraps token-endpoint exchange failures.
+	// ErrCodeExchange is a refused or failed code exchange. It wraps an
+	// [*ExchangeError] naming the token endpoint's status and error value,
+	// or that no answer came.
 	ErrCodeExchange = errors.New("oauth2: code exchange failed")
 	// ErrIDTokenInvalid is returned when the ID token fails verification or
 	// claims decoding. Distinct from [ErrCodeExchange] so operators can

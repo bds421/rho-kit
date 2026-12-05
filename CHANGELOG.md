@@ -14,6 +14,17 @@
   period of the charge; `Fallback` does not implement `Refunder`, so
   `budget.Refund` reports it as unable to refund.
 
+### auth/oauth2
+
+- **feature: a refused code exchange says why.** `ErrCodeExchange` from
+  `Connector.Finish` and `Flow.Finish` wraps an `*ExchangeError` with the
+  token endpoint's HTTP status and its RFC 6749 §5.2 `error` value
+  (`invalid_grant`, `invalid_client`, …), Status 0 when no answer came,
+  or a 2xx status for an answer without a usable token. It never carries
+  the code, the verifier, the client secret, a token, `error_description`
+  or `error_uri`; an `error` value that is not a short token of letters,
+  digits, `_`, `-` and `.` is left out.
+
 ## v2.74.0 — 2026-12-05
 
 ### realtime/centrifuge

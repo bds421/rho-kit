@@ -264,7 +264,8 @@ type Resolver func(ctx context.Context, key string) (Config, error)
 // [ErrStaleAuthentication], [ErrIssuerMismatch] (an answer of another
 // provider, the mix-up attack of RFC 9207) and [ErrIssuerDiscovery], or
 // the resolver's.
-// None of them carries what the provider or the token said.
+// Only [ErrCodeExchange] carries what the token endpoint said: an
+// [ExchangeError] with its status and error value, nothing else.
 func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve Resolver) (Result, error) {
 	q := r.URL.Query()
 	state := q.Get("state")
@@ -336,13 +337,14 @@ func sameCallback(r *http.Request, redirectURL string) bool {
 
 func (f *Flow) exchange(ctx context.Context, provider *oidc.Provider, cfg Config, entry StateEntry, code string) (Result, error) {
 	exchangeCtx := oidc.ClientContext(ctx, f.httpClient)
-	token, err := oauthConfig(cfg, provider.Endpoint()).Exchange(exchangeCtx, code, xoauth2.VerifierOption(entry.CodeVerifier))
+	client, answered := recording(f.httpClient)
+	token, err := oauthConfig(cfg, provider.Endpoint()).Exchange(oidc.ClientContext(ctx, client), code, xoauth2.VerifierOption(entry.CodeVerifier))
 	if err != nil {
-		return Result{}, ErrCodeExchange
+		return Result{}, answered.failed(err)
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
-		return Result{}, ErrCodeExchange
+		return Result{}, answered.failed(nil)
 	}
 	idToken, err := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID, Now: f.now}).Verify(exchangeCtx, rawIDToken)
 	if err != nil {

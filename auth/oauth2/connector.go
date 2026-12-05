@@ -259,7 +259,8 @@ type Connected struct {
 // verifier and the resource indicator. Its errors are [ErrStateNotFound]
 // (unknown, used or expired), [ErrStateMismatch] (another caller's),
 // [ErrProviderError], [ErrIssuerMismatch] and [ErrCodeExchange], or the
-// resolver's; none carries what the server said.
+// resolver's. Only [ErrCodeExchange] carries what the server said: an
+// [ExchangeError] with its status and error value, nothing else.
 func (c *Connector) Finish(ctx context.Context, binding string, a Answer, resolve ProviderResolver) (Connected, error) {
 	if resolve == nil {
 		return Connected{}, errors.New("oauth2: Finish requires a ProviderResolver")
@@ -287,9 +288,10 @@ func (c *Connector) Finish(ctx context.Context, binding string, a Answer, resolv
 		return Connected{}, ErrIssuerMismatch
 	}
 	opts := append([]xoauth2.AuthCodeOption{xoauth2.VerifierOption(entry.CodeVerifier)}, p.resource()...)
-	tok, err := p.config().Exchange(context.WithValue(ctx, xoauth2.HTTPClient, c.httpClient), a.Code, opts...)
+	client, answered := recording(c.httpClient)
+	tok, err := p.config().Exchange(context.WithValue(ctx, xoauth2.HTTPClient, client), a.Code, opts...)
 	if err != nil || !bearer(tok) {
-		return Connected{}, ErrCodeExchange
+		return Connected{}, answered.failed(err)
 	}
 	return Connected{Data: entry.Data, Token: tok}, nil
 }

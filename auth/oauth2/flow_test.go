@@ -133,6 +133,9 @@ func TestFlow_FinishRefuses(t *testing.T) {
 		callback := flowSignIn(t, iss, flow, oauth2.StartRequest{Config: cfg, Key: "p1"})
 		_, err := flow.Finish(httptest.NewRecorder(), callback, resolverFor(flowConfig(iss, "wrong")))
 		assert.ErrorIs(t, err, oauth2.ErrCodeExchange)
+		var cause *oauth2.ExchangeError
+		require.ErrorAs(t, err, &cause)
+		assert.Equal(t, oauth2.ExchangeError{Status: http.StatusUnauthorized, Code: "invalid_client"}, *cause)
 	})
 	t.Run("an expired state", func(t *testing.T) {
 		now := time.Now()

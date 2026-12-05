@@ -106,6 +106,9 @@ func TestConnector_ConfidentialClient(t *testing.T) {
 	wrong.AuthStyle = xoauth2.AuthStyleInHeader
 	_, err = c.Finish(t.Context(), "user-1/session-1", answer, resolveTo(wrong))
 	assert.ErrorIs(t, err, oauth2.ErrCodeExchange)
+	var cause *oauth2.ExchangeError
+	require.ErrorAs(t, err, &cause)
+	assert.Equal(t, oauth2.ExchangeError{Status: http.StatusUnauthorized, Code: "invalid_client"}, *cause)
 }
 
 func TestConnector_RefusesWhatItDidNotStart(t *testing.T) {
@@ -376,5 +379,55 @@ func TestConnector_AuthParamsCannotReplaceTheFlows(t *testing.T) {
 		p.AuthParams = url.Values{name: {"x"}}
 		_, err := c.Start(t.Context(), oauth2.ConnectStart{Provider: p, Binding: "user-1/session-1"})
 		assert.Error(t, err, name)
+	}
+}
+
+// A refused exchange names the token endpoint's status and error value,
+// or that no answer came, and nothing else of the answer or the request.
+func TestConnector_ExchangeErrorNamesTheAnswerOnly(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer func(http.ResponseWriter)
+		want   oauth2.ExchangeError
+	}{
+		"a used code": {func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"code abc123 was redeemed","error_uri":"https://example.com/e"}`))
+		}, oauth2.ExchangeError{Status: http.StatusBadRequest, Code: "invalid_grant"}},
+		"a server error without a body": {func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusBadGateway)
+		}, oauth2.ExchangeError{Status: http.StatusBadGateway}},
+		"an answer without a token": {func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token_type":"Bearer"}`))
+		}, oauth2.ExchangeError{Status: http.StatusOK}},
+		"an error value outside the syntax": {func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid grant <script>"}`))
+		}, oauth2.ExchangeError{Status: http.StatusBadRequest}},
+		"no answer": {nil, oauth2.ExchangeError{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			iss := oauth2test.NewIssuer(t, "app", "", flowCallback)
+			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { c.answer(w) }))
+			if c.answer == nil {
+				tokens.Close()
+			} else {
+				t.Cleanup(tokens.Close)
+			}
+			conn := newConnector(t, iss, oauth2.WithConnectorHTTPClient(&http.Client{Timeout: 5 * time.Second}))
+			p := connectorProvider(iss, "")
+			_, answer := connectorAnswer(t, iss, conn, p)
+			p.TokenURL = tokens.URL + "/token"
+			_, err := conn.Finish(t.Context(), "user-1/session-1", answer, resolveTo(p))
+			require.ErrorIs(t, err, oauth2.ErrCodeExchange)
+			var cause *oauth2.ExchangeError
+			require.ErrorAs(t, err, &cause)
+			assert.Equal(t, c.want, *cause)
+			for _, leak := range []string{answer.Code, "abc123", "example.com/e", "script"} {
+				assert.NotContains(t, err.Error(), leak)
+			}
+		})
 	}
 }
