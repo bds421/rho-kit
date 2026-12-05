@@ -14,6 +14,9 @@
 //   - data/budget/memory — in-process, single-instance.
 //   - data/budget/redis — cross-instance via atomic Lua.
 //
+// [Fallback] joins a shared budget and a local one: the local one
+// decides while the shared one fails.
+//
 // All implementations satisfy [Budget] so HTTP middleware, gRPC
 // interceptors, and outbound RoundTrippers can swap backends without
 // rewiring the call sites.

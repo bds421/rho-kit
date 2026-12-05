@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.75.0 — 2026-12-05
+
+### data/budget
+
+- **feature: `Fallback{Shared, Local}` keeps a budget while its store
+  fails.** It charges Shared (Redis) and, while Shared fails, Local
+  (memory), as `data/ratelimit.Fallback` does for limiters: a Redis
+  outage narrows the cap to one instance instead of refusing every
+  charge. The switch and the return are logged once each. An invalid key
+  or amount, and a caller that has gone, do not switch. `Charge` returns
+  a `Charge` whose `Refund` credits the budget that took it, for the
+  period of the charge; `Fallback` does not implement `Refunder`, so
+  `budget.Refund` reports it as unable to refund.
+
 ## v2.74.0 — 2026-12-05
 
 ### realtime/centrifuge
