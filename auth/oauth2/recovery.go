@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/bds421/rho-kit/core/v2/redirect"
 )
 
 // retryWindow is how long a transparent sign-in restart is remembered. A
@@ -50,7 +52,7 @@ func (c *Client) recoverSignIn(w http.ResponseWriter, r *http.Request, returnTo,
 }
 
 func (c *Client) safeReturnTo(target string) string {
-	if safe, ok := safeRelativeRedirect(target); ok {
+	if safe, ok := redirect.Relative(target); ok {
 		return safe
 	}
 	return c.homePath

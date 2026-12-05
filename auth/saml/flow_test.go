@@ -76,9 +76,15 @@ type signIn struct {
 
 func (h *harness) start() signIn {
 	h.t.Helper()
+	return h.startTo("/home")
+}
+
+// startTo starts a sign-in that returns to redirectTo.
+func (h *harness) startTo(redirectTo string) signIn {
+	h.t.Helper()
 	rec := httptest.NewRecorder()
 	target, err := h.flow.Start(rec, httptest.NewRequest(http.MethodGet, "https://sp.example.com/sign-in", nil),
-		saml.StartRequest{Config: h.cfg, Key: "p1", Data: "intent", RedirectTo: "/home"})
+		saml.StartRequest{Config: h.cfg, Key: "p1", Data: "intent", RedirectTo: redirectTo})
 	require.NoError(h.t, err)
 	req, err := h.idp.ReadRequest(target, h.cfg.SPCertificate)
 	require.NoError(h.t, err)
@@ -318,4 +324,24 @@ func FuzzFinish(f *testing.F) {
 			t.Fatal("a fuzzed answer verified")
 		}
 	})
+}
+
+func TestStartKeepsOnlyAnOriginRelativeTarget(t *testing.T) {
+	for target, want := range map[string]string{
+		"/home?tab=1":           "/home?tab=1",
+		"//evil.example":        "",
+		"/\\evil.example":       "",
+		"/%2F%2Fevil.example":   "",
+		"/%2fevil.example":      "",
+		"https://evil.example/": "",
+		"javascript:alert(1)":   "",
+		"/home\r\nLocation: x":  "",
+		"":                      "",
+	} {
+		h := newHarness(t)
+		s := h.startTo(target)
+		res, err := h.finish(s, h.answer(s))
+		require.NoError(t, err)
+		assert.Equal(t, want, res.RedirectTo, "start with %q", target)
+	}
 }

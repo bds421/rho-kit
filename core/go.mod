@@ -1,5 +1,5 @@
 // The kit's core module bundles primitives every consumer needs:
-// apperror, clock, config, contextutil, randstr, safecast, secret,
+// apperror, clock, config, contextutil, randstr, redirect, safecast, secret,
 // tenant, validate. v2 collapsed these from per-package modules into
 // one because the dependency footprint is uniformly stdlib-only or
 // near-stdlib, and every consumer ends up importing several of them

@@ -14,6 +14,8 @@ import (
 	xoauth2 "golang.org/x/oauth2"
 
 	"github.com/bds421/rho-kit/core/v2/redact"
+
+	"github.com/bds421/rho-kit/core/v2/redirect"
 )
 
 // Flow runs the browser sign-in of a relying party that keeps its own
@@ -216,7 +218,7 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request, req StartRequest) (
 		Nonce: nonce, CodeVerifier: verifier, CreatedAt: f.now(), MaxAge: params.maxAge,
 		Key: req.Key, Data: req.Data, Issuer: req.Config.Issuer,
 	}
-	if safe, ok := safeRelativeRedirect(req.RedirectTo); ok {
+	if safe, ok := redirect.Relative(req.RedirectTo); ok {
 		entry.RedirectTo = safe
 	}
 	if err := f.state.Put(r.Context(), state, entry, f.stateTTL); err != nil {

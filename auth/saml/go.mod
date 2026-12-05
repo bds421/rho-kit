@@ -18,7 +18,7 @@ require (
 )
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.71.0 // indirect
+	github.com/bds421/rho-kit/core/v2 v2.71.0
 	github.com/bds421/rho-kit/observability/v2 v2.71.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

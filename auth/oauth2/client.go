@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	xoauth2 "golang.org/x/oauth2"
@@ -19,6 +18,8 @@ import (
 
 	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/core/v2/secret"
+
+	"github.com/bds421/rho-kit/core/v2/redirect"
 )
 
 // Client is the kit's OAuth2/OIDC relying-party client. Composes
@@ -174,7 +175,7 @@ func (c *Client) flowCookiePath() string {
 // browser when no return path is known (default "/"), for an application
 // served under a base path on a shared origin.
 func WithHomePath(p string) Option {
-	if safe, ok := safeRelativeRedirect(p); !ok || safe != p || !strings.HasPrefix(p, "/") {
+	if safe, ok := redirect.Relative(p); !ok || safe != p || !strings.HasPrefix(p, "/") {
 		panic("oauth2: WithHomePath requires an origin-relative absolute path")
 	}
 	return func(c *Client) { c.homePath = p }
@@ -338,59 +339,6 @@ func containsScope(scopes []string, want string) bool {
 	return slices.Contains(scopes, want)
 }
 
-// safeRelativeRedirect reports whether rawTarget is a safe origin-relative
-// redirect target (e.g. "/dashboard", "/dashboard?tab=billing", "#done")
-// and returns its canonical form. It rejects absolute URLs, scheme-relative
-// "//host" and "\\host" prefixes, userinfo, backslashes, control bytes, and
-// surrounding whitespace — any of which would let an attacker-controlled
-// redirect_to escape the current origin (open redirect). The kit's
-// httpx.SafeRedirect lives in a sibling module; this is the dependency-free
-// equivalent for the relative-only case this package needs.
-func safeRelativeRedirect(rawTarget string) (string, bool) {
-	if rawTarget == "" {
-		return "", false
-	}
-	if strings.TrimSpace(rawTarget) != rawTarget {
-		return "", false
-	}
-	for _, r := range rawTarget {
-		if r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) {
-			return "", false
-		}
-	}
-	u, err := url.Parse(rawTarget)
-	if err != nil {
-		return "", false
-	}
-	// Must be purely relative: no scheme, no host, no userinfo.
-	if u.Scheme != "" || u.Host != "" || u.User != nil {
-		return "", false
-	}
-	// Reject scheme-relative paths ("//evil", "/\evil", encoded forms)
-	// which browsers resolve as absolute to another origin.
-	if hasSchemeRelativePath(u) {
-		return "", false
-	}
-	return u.String(), true
-}
-
-func hasSchemeRelativePath(u *url.URL) bool {
-	path := u.EscapedPath()
-	if path == "" {
-		path = u.Path
-	}
-	if isDoubleSlashPrefix(path) {
-		return true
-	}
-	unescaped, err := url.PathUnescape(path)
-	return err != nil || isDoubleSlashPrefix(unescaped)
-}
-
-func isDoubleSlashPrefix(path string) bool {
-	isSlash := func(b byte) bool { return b == '/' || b == '\\' }
-	return len(path) >= 2 && isSlash(path[0]) && isSlash(path[1])
-}
-
 // Handlers serves login, callback and logout beneath PathPrefix (default /oauth).
 func (c *Client) Handlers() Handlers {
 	mux := http.NewServeMux()
@@ -438,7 +386,7 @@ func (c *Client) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// an attacker-controlled redirect_to turning the callback into an
 	// open redirect (phishing / token-relay vector).
 	if redirectTo := r.URL.Query().Get("redirect_to"); redirectTo != "" {
-		if safe, ok := safeRelativeRedirect(redirectTo); ok {
+		if safe, ok := redirect.Relative(redirectTo); ok {
 			entry.RedirectTo = safe
 		} else {
 			c.logger.WarnContext(r.Context(), "oauth2: dropped unsafe redirect_to",
@@ -508,7 +456,7 @@ func (c *Client) handleCallback(w http.ResponseWriter, r *http.Request) {
 	// an unsafe value, so never redirect to anything that isn't an
 	// origin-relative path.
 	if entry.RedirectTo != "" {
-		if safe, ok := safeRelativeRedirect(entry.RedirectTo); ok {
+		if safe, ok := redirect.Relative(entry.RedirectTo); ok {
 			http.Redirect(w, r, safe, http.StatusFound)
 			return
 		}

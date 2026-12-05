@@ -6,10 +6,11 @@ import (
 	"net"
 	"net/url"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/bds421/rho-kit/core/v2/config"
+
+	"github.com/bds421/rho-kit/core/v2/redirect"
 )
 
 // ErrUnsafeRedirect is returned by [SafeRedirect] when a redirect target is
@@ -41,7 +42,7 @@ func SafeRedirect(rawTarget string, allowedHosts ...string) (string, error) {
 	if !utf8.ValidString(rawTarget) {
 		return "", fmt.Errorf("%w: target is not valid UTF-8", ErrUnsafeRedirect)
 	}
-	if hasUnsafeRedirectByte(rawTarget) {
+	if redirect.HasUnsafeByte(rawTarget) {
 		return "", fmt.Errorf("%w: target contains whitespace, controls, or backslashes", ErrUnsafeRedirect)
 	}
 
@@ -57,7 +58,7 @@ func SafeRedirect(rawTarget string, allowedHosts ...string) (string, error) {
 		if u.Host != "" {
 			return "", fmt.Errorf("%w: scheme-relative target", ErrUnsafeRedirect)
 		}
-		if isSchemeRelativePath(u) {
+		if redirect.SchemeRelative(u) {
 			return "", fmt.Errorf("%w: scheme-relative path", ErrUnsafeRedirect)
 		}
 		return u.String(), nil
@@ -78,35 +79,6 @@ func SafeRedirect(rawTarget string, allowedHosts ...string) (string, error) {
 		return "", fmt.Errorf("%w: host is not allowed", ErrUnsafeRedirect)
 	}
 	return u.String(), nil
-}
-
-func hasUnsafeRedirectByte(s string) bool {
-	for _, r := range s {
-		if r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) {
-			return true
-		}
-	}
-	return false
-}
-
-func isSchemeRelativePath(u *url.URL) bool {
-	path := u.EscapedPath()
-	if path == "" {
-		path = u.Path
-	}
-	if hasSchemeRelativePrefix(path) {
-		return true
-	}
-	unescaped, err := url.PathUnescape(path)
-	return err != nil || hasSchemeRelativePrefix(unescaped)
-}
-
-func hasSchemeRelativePrefix(path string) bool {
-	return len(path) >= 2 && isRedirectSlash(path[0]) && isRedirectSlash(path[1])
-}
-
-func isRedirectSlash(b byte) bool {
-	return b == '/' || b == '\\'
 }
 
 func redirectHostAllowed(u *url.URL, allowedHosts []string) bool {
@@ -130,7 +102,7 @@ func redirectHostAllowed(u *url.URL, allowedHosts []string) bool {
 
 func parseAllowedRedirectHost(raw string) (host string, port string, ok bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || hasUnsafeRedirectByte(raw) || strings.Contains(raw, "://") || strings.ContainsAny(raw, "/@") {
+	if raw == "" || redirect.HasUnsafeByte(raw) || strings.Contains(raw, "://") || strings.ContainsAny(raw, "/@") {
 		return "", "", false
 	}
 

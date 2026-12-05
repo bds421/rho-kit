@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/bds421/rho-kit/core/v2/redirect"
 )
 
 // Defaults of a Flow (WithLimits, WithRequestTTL).
@@ -95,7 +97,8 @@ type StartRequest struct {
 	Key string
 	// Data is the caller's value, returned by Finish.
 	Data string
-	// RedirectTo is where the caller sends the browser afterwards.
+	// RedirectTo is an origin-relative path returned by Finish; any other
+	// value is dropped (core/redirect.Relative).
 	RedirectTo string
 }
 
@@ -121,7 +124,10 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request, req StartRequest) (
 	relayState, binding := rand.Text(), rand.Text()
 	stored := Request{
 		ID: doc.Root().SelectAttrValue("ID", ""), Key: req.Key, IdPEntityID: req.Config.IdPEntityID,
-		Data: req.Data, RedirectTo: req.RedirectTo, Binding: hash(binding), CreatedAt: now,
+		Data: req.Data, Binding: hash(binding), CreatedAt: now,
+	}
+	if safe, ok := redirect.Relative(req.RedirectTo); ok {
+		stored.RedirectTo = safe
 	}
 	target, err := sp.BuildAuthURLRedirect(relayState, doc)
 	if err != nil {
