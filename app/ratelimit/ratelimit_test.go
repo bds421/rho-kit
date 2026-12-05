@@ -146,3 +146,22 @@ func TestKeyedRefusesAnExemption(t *testing.T) {
 	}()
 	Keyed("exempt", 1, time.Minute, WithExempt(func(*http.Request) bool { return true }))
 }
+
+func TestIP_WithIPv6PrefixReachesTheLimiter(t *testing.T) {
+	m := IP(1, time.Minute, WithIPv6Prefix(128))
+	require.NoError(t, m.Init(context.Background(), newMC(t)))
+	infra := app.Infrastructure{}
+	m.Populate(&infra)
+	rl := IPLimiter(infra)
+	for _, ip := range []string{"2001:db8::1", "2001:db8::2"} {
+		allowed, _, err := rl.Allow(t.Context(), ip)
+		require.NoError(t, err)
+		assert.True(t, allowed, "with /128 %s shared another address's allowance", ip)
+	}
+	assert.Panics(t, func() { IP(1, time.Minute, WithIPv6Prefix(0)) })
+}
+
+// Keyed's keys are the caller's, so it takes no IPv6 prefix.
+func TestKeyedRefusesAnIPv6Prefix(t *testing.T) {
+	assert.Panics(t, func() { Keyed("prefix", 1, time.Minute, WithIPv6Prefix(64)) })
+}

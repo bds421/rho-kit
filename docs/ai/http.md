@@ -150,6 +150,8 @@ app.New(...).With(ratelimit.IP(100, time.Minute))
 // The middleware is auto-applied at PhaseRateLimit — no manual
 // stack.WithOuter needed. Reach for ratelimit.IPLimiter(infra) only
 // when wrapping a specific route with a tighter cap than the baseline.
+// An IPv6 client counts by its /64 (WithIPv6Prefix to change it); a keyed
+// limiter keys an address by clientip.Key for the same count.
 
 // Any data/ratelimit.Limiter (gcra, tokenbucket, redis or a Fallback of
 // redis and memory), with the RateLimit-Policy / RateLimit fields:

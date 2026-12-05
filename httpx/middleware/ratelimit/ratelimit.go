@@ -56,11 +56,13 @@ type Limiter struct {
 	window         time.Duration
 	now            clock.Func
 	trustedProxies []*net.IPNet
-	maxPerShard    int
-	health         HealthIndicator
-	degradation    DegradationHandler
-	metrics        *Metrics
-	name           string
+	// v6Bits is the IPv6 prefix a client is counted by ([WithIPv6Prefix]).
+	v6Bits      int
+	maxPerShard int
+	health      HealthIndicator
+	degradation DegradationHandler
+	metrics     *Metrics
+	name        string
 	// shared, when set, decides instead of the shards ([WithShared]).
 	shared limiter.Limiter
 	// exempt names requests the middleware passes without counting.
@@ -110,6 +112,17 @@ func invalidTrustedProxyIndex(cidrs []string) int {
 		}
 	}
 	return -1
+}
+
+// WithIPv6Prefix counts an IPv6 client by the prefix of bits (default /64,
+// as a host usually holds a whole /64; 128 counts every address on its
+// own). An IPv4 address and an IPv4-mapped IPv6 address are always one
+// client. Panics if bits is not 1 to 128.
+func WithIPv6Prefix(bits int) LimiterOption {
+	if bits < 1 || bits > 128 {
+		panic("middleware/ratelimit: WithIPv6Prefix requires 1 to 128 bits")
+	}
+	return func(rl *Limiter) { rl.v6Bits = bits }
 }
 
 // WithMetrics attaches Prometheus metrics to the IP rate limiter.
@@ -167,6 +180,7 @@ func NewLimiter(limit int, window time.Duration, opts ...LimiterOption) *Limiter
 		window:      window,
 		now:         time.Now,
 		maxPerShard: defaultMaxPerShard,
+		v6Bits:      clientip.DefaultIPv6PrefixBits,
 		name:        defaultLimiterName,
 	}
 	for _, opt := range opts {
@@ -201,7 +215,7 @@ func cloneIPNets(in []*net.IPNet) []*net.IPNet {
 }
 
 func (rl *Limiter) ready() error {
-	if rl == nil || rl.limit <= 0 || rl.window <= 0 || rl.now == nil {
+	if rl == nil || rl.limit <= 0 || rl.window <= 0 || rl.now == nil || rl.v6Bits < 1 {
 		return limiter.ErrInvalidLimiter
 	}
 	for i := range rl.shards {
@@ -222,22 +236,24 @@ func (rl *Limiter) getShard(ip string) *shard {
 var _ limiter.Limiter = (*Limiter)(nil)
 
 // Allow takes one request of the client IP, as a [limiter.Limiter]; the
-// middleware resolves the IP with [Limiter.ClientIP] first. An empty IP
-// fails with [limiter.ErrInvalidKey], an uninitialized limiter with
+// middleware resolves the IP with [Limiter.ClientIP] first. It counts the
+// client by [clientip.Prefix] ([WithIPv6Prefix]). An IP that is not an
+// address fails with [limiter.ErrInvalidKey], an uninitialized limiter with
 // [limiter.ErrInvalidLimiter].
 func (rl *Limiter) Allow(ctx context.Context, ip string) (bool, time.Duration, error) {
 	if err := rl.ready(); err != nil {
 		rl.observeDecision(rateLimitOutcomeUnavailable)
 		return false, 0, err
 	}
-	if ip == "" {
+	key := clientip.Prefix(ip, rl.v6Bits)
+	if key == "" {
 		rl.observeDecision(rateLimitOutcomeInvalidClientIP)
 		return false, 0, limiter.ErrInvalidKey
 	}
 	if rl.shared == nil {
-		return rl.allow(ip)
+		return rl.allow(key)
 	}
-	allowed, retryAfter, err := rl.shared.Allow(ctx, ip)
+	allowed, retryAfter, err := rl.shared.Allow(ctx, key)
 	switch {
 	case err != nil:
 		rl.observeDecision(rateLimitOutcomeUnavailable)

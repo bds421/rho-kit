@@ -69,6 +69,7 @@ type Option func(*settings)
 // settings are what the options set, for either kind of module.
 type settings struct {
 	trustedProxies []string
+	v6Bits         int
 	redis          bool
 	exempt         func(*http.Request) bool
 }
@@ -88,6 +89,15 @@ func WithTrustedProxies(cidrs []string) Option {
 	return func(s *settings) {
 		s.trustedProxies = cloned
 	}
+}
+
+// WithIPv6Prefix counts an IPv6 client of [IP] by the prefix of bits
+// ([mwrl.WithIPv6Prefix]; default /64). [Keyed] takes none: its keys are
+// the caller's, which keys an address by clientip.Key. Panics if bits is
+// not 1 to 128.
+func WithIPv6Prefix(bits int) Option {
+	_ = mwrl.WithIPv6Prefix(bits)
+	return func(s *settings) { s.v6Bits = bits }
 }
 
 // WithExempt passes the requests exempt names through [IP]'s middleware
@@ -153,6 +163,9 @@ func (m *ipModule) Init(_ context.Context, mc app.ModuleContext) error {
 	}
 	if m.exempt != nil {
 		opts = append(opts, mwrl.WithExempt(m.exempt))
+	}
+	if m.v6Bits != 0 {
+		opts = append(opts, mwrl.WithIPv6Prefix(m.v6Bits))
 	}
 	if m.redis {
 		shared, err := sharedLimiter(mc, "ip", m.requests, m.window)
@@ -224,6 +237,9 @@ func Keyed(name string, requests int, window time.Duration, opts ...Option) app.
 	}
 	if m.exempt != nil {
 		panic("app/ratelimit: Keyed takes no exemption; it installs no middleware")
+	}
+	if m.v6Bits != 0 {
+		panic("app/ratelimit: Keyed takes no IPv6 prefix; its keys are the caller's")
 	}
 	return m
 }
