@@ -250,6 +250,7 @@ Reviews keep catching the same five mistakes in downstream services:
    | I want to… | Kit primitive |
    |---|---|
    | Get current time (mockable in tests) | `core/clock` |
+   | Read the time per line or request where the system clock is slow (HPET) | `core/clock.Fast` |
    | Retry with backoff | `resilience/retry` |
    | Distributed lock | `data/lock/{pgadvisory,redislock}` |
    | HTTP idempotency / typed cache | `data/idempotency`, `data/cache` |

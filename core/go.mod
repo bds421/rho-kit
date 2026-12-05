@@ -9,6 +9,7 @@ module github.com/bds421/rho-kit/core/v2
 go 1.27.4
 
 require (
+	github.com/bds421/rho-mclock v0.3.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
