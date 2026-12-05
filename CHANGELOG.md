@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.74.0 — 2026-12-05
+
+### httpx/middleware/ratelimit, app/ratelimit
+
+- **feature: the IP limiter answers in the service's error format.**
+  `WithErrorWriter(write)` (also `app/ratelimit` for `IP`) writes the
+  middleware's own 400, 429 and 503, such as RFC 9457 problem details,
+  in place of the kit's JSON error, so a service answers every refusal
+  alike. Retry-After is set before `write` runs. `Keyed` takes none.
+
+### core/clock
+
+- **feature: `clock.Fast` reads the wall clock through the CPU's counter**
+  (rho-mclock's `Wall`, the system clock re-read every second), for a
+  time taken per line or per request where the system clock is slow to
+  read. It stays within a few microseconds of `time.Now`, at microsecond
+  resolution, and never goes back across goroutines; its times carry no
+  monotonic reading.
+
 ## v2.73.0 — 2026-12-05
 
 ### realtime/centrifuge
