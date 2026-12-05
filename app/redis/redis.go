@@ -48,7 +48,8 @@ func WithoutTLS() Option {
 }
 
 // Module returns an [app.Module] that opens and supervises a Redis
-// connection with health checks and pool metrics. Pass to [app.Builder.With].
+// connection with health checks, pool metrics and the server's used and
+// maximum memory (redis_memory_used_bytes, redis_memory_max_bytes). Pass to [app.Builder.With].
 //
 // Transport safety (FR-077): non-loopback addresses MUST set
 // [goredis.Options.TLSConfig] and a non-empty Password (or a credentials
@@ -160,6 +161,16 @@ func (m *redisModule) Init(_ context.Context, mc app.ModuleContext) error {
 		kitredis.StartPoolMetricsCollector(
 			ctx, conn.Client(), "default", 15*time.Second, opts...,
 		)
+		return nil
+	})
+	// used_memory against maxmemory, so an alert fires before a full
+	// server refuses writes or evicts keys.
+	mc.Runner.AddFunc("redis-memory-metrics", func(ctx context.Context) error {
+		var opts []kitredis.PoolCollectorOption
+		if poolMetrics != nil {
+			opts = append(opts, kitredis.WithPoolMetrics(poolMetrics))
+		}
+		kitredis.StartMemoryMetricsCollector(ctx, conn.Client(), "default", 15*time.Second, opts...)
 		return nil
 	})
 

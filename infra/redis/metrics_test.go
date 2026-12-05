@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -235,4 +236,109 @@ func TestStartPoolMetricsCollector_PanicsOnInvalidInstanceWithoutReflectingName(
 	assert.PanicsWithValue(t, "redis: StartPoolMetricsCollector invalid instance name", func() {
 		StartPoolMetricsCollector(context.Background(), nil, "secret-token\nbad", time.Second)
 	})
+}
+
+// infoMemory answers INFO with memory, as a server under maxmemory would.
+type infoMemory struct{ memory map[string]string }
+
+func (infoMemory) DialHook(next goredis.DialHook) goredis.DialHook { return next }
+
+func (h infoMemory) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
+	return func(ctx context.Context, cmd goredis.Cmder) error {
+		if info, ok := cmd.(*goredis.InfoCmd); ok {
+			info.SetVal(map[string]map[string]string{"Memory": h.memory})
+			return nil
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (infoMemory) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.ProcessPipelineHook {
+	return next
+}
+
+func TestCollectMemoryMetrics_SetsUsedAndMaxMemory(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	m := NewMetrics(WithRegisterer(prometheus.NewRegistry()))
+
+	client.AddHook(infoMemory{map[string]string{"used_memory": "167772160", "maxmemory": "209715200"}})
+	require.NoError(t, collectMemoryMetrics(t.Context(), m, client, "cache"))
+	assert.Equal(t, float64(167772160), testutil.ToFloat64(m.memoryUsed.WithLabelValues("cache")))
+	assert.Equal(t, float64(209715200), testutil.ToFloat64(m.memoryMax.WithLabelValues("cache")))
+}
+
+func TestCollectMemoryMetrics_KeepsTheLastSampleOnAnError(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	m := NewMetrics(WithRegisterer(prometheus.NewRegistry()))
+	m.memoryUsed.WithLabelValues("cache").Set(1)
+
+	client.AddHook(infoMemory{map[string]string{"used_memory": "1024"}})
+	require.Error(t, collectMemoryMetrics(t.Context(), m, client, "cache"), "an answer without maxmemory")
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.memoryUsed.WithLabelValues("cache")))
+}
+
+func TestCollectMemoryMetrics_SkipsWhatIsNotOneServer(t *testing.T) {
+	cluster := goredis.NewClusterClient(&goredis.ClusterOptions{})
+	t.Cleanup(func() { _ = cluster.Close() })
+	require.NoError(t, CollectMemoryMetrics(t.Context(), cluster, "test"))
+	require.NoError(t, CollectMemoryMetrics(t.Context(), nil, "test"))
+	assert.PanicsWithValue(t, "redis: CollectMemoryMetrics invalid instance name", func() {
+		_ = CollectMemoryMetrics(t.Context(), nil, "secret-token\nbad")
+	})
+}
+
+func TestStartMemoryMetricsCollector_SamplesAtOnceAndStopsOnCancel(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	client.AddHook(infoMemory{map[string]string{"used_memory": "2048", "maxmemory": "0"}})
+	m := NewMetrics(WithRegisterer(prometheus.NewRegistry()))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	StartMemoryMetricsCollector(ctx, client, "cache", time.Hour, WithPoolMetrics(m))
+	assert.Equal(t, float64(2048), testutil.ToFloat64(m.memoryUsed.WithLabelValues("cache")))
+	assert.Equal(t, float64(0), testutil.ToFloat64(m.memoryMax.WithLabelValues("cache")))
+}
+
+// noInfo refuses INFO as a server does to an ACL user without it.
+type noInfo struct{ asked *int }
+
+func (noInfo) DialHook(next goredis.DialHook) goredis.DialHook { return next }
+
+func (h noInfo) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
+	return func(ctx context.Context, cmd goredis.Cmder) error {
+		if _, ok := cmd.(*goredis.InfoCmd); ok {
+			*h.asked++
+			err := errors.New("NOPERM User work has no permissions to run the 'info' command")
+			cmd.SetErr(err)
+			return err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (noInfo) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.ProcessPipelineHook {
+	return next
+}
+
+func TestStartMemoryMetricsCollector_StopsForAUserWithoutInfo(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	var asked int
+	client.AddHook(noInfo{&asked})
+
+	StartMemoryMetricsCollector(t.Context(), client, "cache", time.Millisecond, freshPoolMetrics(t))
+	assert.Equal(t, 1, asked, "returns after the first refusal")
+}
+
+// freshPoolMetrics picks Metrics on a fresh registry.
+func freshPoolMetrics(t *testing.T) PoolCollectorOption {
+	t.Helper()
+	return WithPoolMetrics(NewMetrics(WithRegisterer(prometheus.NewRegistry())))
 }

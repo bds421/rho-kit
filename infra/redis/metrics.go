@@ -3,6 +3,8 @@ package redis
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +28,8 @@ type Metrics struct {
 	reconnectAttempts      *prometheus.CounterVec
 	reconnectSuccesses     *prometheus.CounterVec
 	connectionHealthy      *prometheus.GaugeVec
+	memoryUsed             *prometheus.GaugeVec
+	memoryMax              *prometheus.GaugeVec
 }
 
 // MetricsOption configures the redis metric constructor. Standardised
@@ -88,6 +92,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		reconnectAttempts:      instanceCounter(reg, "redis_reconnect_attempts_total", "Total number of reconnection attempts."),
 		reconnectSuccesses:     instanceCounter(reg, "redis_reconnect_successes_total", "Total number of successful reconnections."),
 		connectionHealthy:      instanceGauge(reg, "redis_connection_healthy", "Whether the Redis connection is healthy (1) or not (0)."),
+		memoryUsed:             instanceGauge(reg, "redis_memory_used_bytes", "Memory the Redis server uses (INFO memory used_memory)."),
+		memoryMax:              instanceGauge(reg, "redis_memory_max_bytes", "The Redis server's maxmemory (INFO memory maxmemory); 0 when it has none."),
 	}
 }
 
@@ -309,6 +315,80 @@ func StartPoolMetricsCollector(ctx context.Context, client redis.UniversalClient
 			return
 		case <-ticker.C:
 			collectPoolMetrics(cfg.metrics, client, instance)
+		}
+	}
+}
+
+// CollectMemoryMetrics samples INFO memory once and sets
+// redis_memory_used_bytes and redis_memory_max_bytes (0 when the server
+// has no maxmemory), so an alert can fire before a full server answers
+// writes with OOM errors or evicts keys. For automatic collection, use
+// StartMemoryMetricsCollector instead.
+//
+// The instance label is as for [CollectPoolMetrics]. Only a *redis.Client
+// (also a failover client) is sampled: INFO of a cluster or ring would
+// describe one node chosen at random, so for those, and for nil, it is a
+// no-op. Panics if the instance name is invalid.
+func CollectMemoryMetrics(ctx context.Context, client redis.UniversalClient, instance string) error {
+	return collectMemoryMetrics(ctx, defaultMetrics(), client, instance)
+}
+
+func collectMemoryMetrics(ctx context.Context, m *Metrics, client redis.UniversalClient, instance string) error {
+	if err := ValidateName(instance, "instance"); err != nil {
+		panic("redis: CollectMemoryMetrics invalid instance name")
+	}
+	c, ok := client.(*redis.Client)
+	if !ok || c == nil {
+		return nil
+	}
+	info, err := c.InfoMap(ctx, "memory").Result()
+	if err != nil {
+		return err
+	}
+	memory := info["Memory"]
+	used, uerr := strconv.ParseFloat(memory["used_memory"], 64)
+	limit, lerr := strconv.ParseFloat(memory["maxmemory"], 64)
+	if err := errors.Join(uerr, lerr); err != nil {
+		return fmt.Errorf("redis: INFO memory: %w", err)
+	}
+	m.memoryUsed.WithLabelValues(instance).Set(used)
+	m.memoryMax.WithLabelValues(instance).Set(limit)
+	return nil
+}
+
+// StartMemoryMetricsCollector samples INFO memory at the given interval
+// ([CollectMemoryMetrics]); a failed sample keeps the previous values,
+// since redis_connection_healthy reports an unreachable server. It blocks
+// until ctx is cancelled — call with go. A user the server refuses INFO
+// (NOPERM, an ACL without it) is not asked again: it returns at once, and
+// another role with INFO can report the server. [WithPoolMetrics] picks the
+// Metrics instance as for the pool collector. Panics if the instance name
+// or interval is invalid.
+func StartMemoryMetricsCollector(ctx context.Context, client redis.UniversalClient, instance string, interval time.Duration, opts ...PoolCollectorOption) {
+	cfg := poolCollectorConfig{metrics: defaultMetrics()}
+	for _, o := range opts {
+		if o == nil {
+			panic("redis: StartMemoryMetricsCollector option must not be nil")
+		}
+		o(&cfg)
+	}
+	if err := ValidateName(instance, "instance"); err != nil {
+		panic("redis: StartMemoryMetricsCollector invalid instance name")
+	}
+	if interval <= 0 {
+		panic("redis: StartMemoryMetricsCollector interval must be positive")
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if err := collectMemoryMetrics(ctx, cfg.metrics, client, instance); redis.IsPermissionError(err) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

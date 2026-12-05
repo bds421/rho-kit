@@ -25,6 +25,19 @@
   or `error_uri`; an `error` value that is not a short token of letters,
   digits, `_`, `-` and `.` is left out.
 
+### infra/redis, app/redis
+
+- **feature: the server's memory as gauges.** `redis_memory_used_bytes`
+  and `redis_memory_max_bytes` (INFO memory `used_memory` and
+  `maxmemory`, 0 when the server has none), labelled `redis_instance`,
+  so an alert fires before a full server answers writes with OOM errors
+  or evicts keys. `CollectMemoryMetrics` samples once,
+  `StartMemoryMetricsCollector` on an interval (at once, then per tick;
+  a failed sample keeps the last values); `app/redis.Module` runs it
+  every 15 seconds. A cluster or ring client is not sampled. A user whose
+  ACL refuses `INFO` (NOPERM) stops sampling after the first refusal, so
+  only the roles allowed `INFO` report the server.
+
 ## v2.74.0 — 2026-12-05
 
 ### realtime/centrifuge

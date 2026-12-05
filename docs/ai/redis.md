@@ -299,7 +299,10 @@ the lease ends. Times come from Redis `TIME`.
 ## Prometheus Metrics
 
 All sub-packages register Prometheus metrics. Each accepts `prometheus.Registerer` via `WithRegisterer()` / `WithXxxRegisterer()` options for test isolation. Defaults to `prometheus.DefaultRegisterer`:
-- Connection: `redis_command_duration_seconds`, `redis_pool_*`, `redis_connection_healthy`
+- Connection: `redis_command_duration_seconds`, `redis_pool_*`, `redis_connection_healthy`,
+  `redis_memory_used_bytes` and `redis_memory_max_bytes` (INFO memory `used_memory`
+  and `maxmemory`, 0 without one; `StartMemoryMetricsCollector`, which `app/redis` runs
+  every 15 seconds)
 - Cache: `redis_cache_hits_total`, `redis_cache_misses_total`
 - Stream: `redis_stream_messages_produced_total`,
   `redis_stream_messages_consumed_total`,
