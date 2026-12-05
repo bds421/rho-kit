@@ -478,3 +478,23 @@ func TestConnectionSubscribeLeavesAHeldChannelAlone(t *testing.T) {
 		t.Error("an empty channel was accepted")
 	}
 }
+
+// Upstream checks the channel limit before a repeated subscribe; held,
+// the channel is not asked for again.
+func TestConnectionSubscribeRepeatedAtTheChannelLimitKeepsTheClient(t *testing.T) {
+	n, server, conn, ctx, gone := connectedFixture(t, WithClientChannelLimit(2)) // the personal channel and large:1
+	for range 2 {
+		if err := server.Subscribe("large:1", SubscriptionRecovery{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-gone:
+		t.Fatal("a repeated subscribe at the channel limit disconnected the client")
+	default:
+	}
+	if _, err := n.Publish("large:1", []byte(`{"v":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	readFrame(t, ctx, conn, publication("large:1"))
+}

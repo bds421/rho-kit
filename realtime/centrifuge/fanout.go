@@ -247,6 +247,9 @@ func (c Connection) Channels() []string { return c.client.Channels() }
 // disconnect the client. A new channel past the limit still does; keep
 // [WithClientChannelLimit] above what the server subscribes, and let a
 // policy that converges subscriptions compare with [Connection.Channels].
+// A channel the client subscribed itself stays its own: the given recovery
+// is not applied, the client may still drop it, and it keeps counting
+// against [WithClientSubscriptionLimit].
 func (c Connection) Subscribe(channel string, recovery SubscriptionRecovery) error {
 	if channel == "" {
 		return errors.New("realtime/centrifuge: Subscribe requires a channel")
