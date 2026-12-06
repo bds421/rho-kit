@@ -821,12 +821,18 @@ func (r *Relay) startBatchHeartbeat(ctx context.Context, entries []Entry) *batch
 }
 
 // handlePublishError increments attempts or marks the entry as failed. It
-// returns when the entry is due again, or zero when it failed for good.
+// returns when the entry's key may go on (WithPublishKey): when the entry is
+// due again, or zero when it failed for good. When the outcome write failed
+// for a transient reason, the row stays claimed with no retry time and
+// comes back only through stale recovery, so it returns when that recovery
+// can have run instead (staleReturn). On shutdown the shutdown reset
+// returns the row at once, and the usual time stands.
 func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr error) time.Time {
 	nextAttempt := entry.Attempts + 1
 	errMsg := safePublishError(publishErr)
 
 	if nextAttempt >= r.maxAttempts {
+		var due time.Time
 		if markErr := r.store.MarkFailed(ctx, entry.ID.String(), errMsg); markErr != nil {
 			if errors.Is(markErr, ErrStaleState) || errors.Is(markErr, ErrNotFound) {
 				// No longer owned by this claim — drop from shutdown reset set.
@@ -837,6 +843,7 @@ func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr 
 				// Transient store error: row likely still "processing" and ours.
 				r.logger.Error("outbox relay: mark failed error",
 					redact.Error(markErr))
+				due = r.staleReturn(ctx, due)
 			}
 		} else {
 			// Terminal "failed": no longer claimed.
@@ -848,10 +855,11 @@ func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr 
 			"error", errMsg,
 			redact.ErrorChain(publishErr),
 		)
-		return time.Time{}
+		return due
 	}
 
 	nextRetryAt := time.Now().UTC().Add(retryBackoff(nextAttempt))
+	due := nextRetryAt
 	if incErr := r.store.IncrementAttempts(ctx, entry.ID.String(), errMsg, nextRetryAt); incErr != nil {
 		if errors.Is(incErr, ErrStaleState) || errors.Is(incErr, ErrNotFound) {
 			// No longer owned by this claim — drop from shutdown reset set.
@@ -862,6 +870,7 @@ func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr 
 			// Transient store error: row likely still "processing" and ours.
 			r.logger.Error("outbox relay: increment attempts error",
 				redact.Error(incErr))
+			due = r.staleReturn(ctx, due)
 		}
 	} else {
 		// Row returned to "pending" for a future retry; no longer claimed.
@@ -875,7 +884,23 @@ func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr 
 		"error", errMsg,
 		redact.ErrorChain(publishErr),
 	)
-	return nextRetryAt
+	return due
+}
+
+// staleReturn is when a failed entry whose outcome write did not go through
+// is pending again: stale recovery returns it staleDuration after its last
+// heartbeat and runs every staleRecoveryMultiplier polls. It is due when
+// that is later; on shutdown due stands, as the shutdown reset returns the
+// row at once.
+func (r *Relay) staleReturn(ctx context.Context, due time.Time) time.Time {
+	if ctx.Err() != nil {
+		return due
+	}
+	back := time.Now().UTC().Add(r.staleDuration + staleRecoveryMultiplier*r.pollInterval)
+	if back.After(due) {
+		return back
+	}
+	return due
 }
 
 // safePublishError renders a publish error into a form safe to persist as

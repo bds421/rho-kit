@@ -17,7 +17,10 @@ entries being kept 7 days (the default is now 10 minutes; set
   holds back the rest of its key: those entries return to pending, due no
   earlier than the failed entry's retry, and entries of the key claimed
   before then are held back the same way; other keys go on. An entry that
-  fails for good holds back its key only for that batch. Shutdown, the
+  fails for good holds back its key only for that batch. When the store
+  could not record the failure (a transient database error), the failed
+  entry stays claimed until stale recovery returns it, and its key is held
+  until then (`WithStaleDuration` plus ten poll intervals). Shutdown, the
   heartbeat, the per-row mark and the drain work as before. The order per
   key holds within one running relay, across its batches and retries. The
   hold lives in the relay's memory: entries of a key claimed after a

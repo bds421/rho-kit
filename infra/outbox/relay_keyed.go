@@ -18,7 +18,10 @@ import (
 // pending, due no earlier than the failed entry's retry, and entries of the
 // key claimed before that retry are held back the same way. The other keys
 // are not affected. An entry that fails for good (after maxAttempts) holds
-// back the rest of its key only for this batch.
+// back the rest of its key only for this batch. When the store could not
+// record the failure (a transient database error), the failed entry stays
+// claimed until stale recovery returns it, and its key is held until then:
+// [WithStaleDuration] plus ten poll intervals.
 //
 // The order per key holds within one running relay, across its batches and
 // retries. The hold on entries not yet claimed lives in that relay's memory

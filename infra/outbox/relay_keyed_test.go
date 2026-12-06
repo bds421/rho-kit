@@ -376,3 +376,52 @@ func (p *shutdownPublisher) Publish(ctx context.Context, entry outbox.Entry) err
 	}
 	return p.scriptedPublisher.Publish(ctx, entry)
 }
+
+// incrementFailsOnce fails the first IncrementAttempts with a transient
+// error, as a database blip would, leaving the row claimed.
+type incrementFailsOnce struct {
+	*resetterStore
+	failed bool
+}
+
+func (s *incrementFailsOnce) IncrementAttempts(ctx context.Context, id string, lastError string, nextRetryAt time.Time) error {
+	if !s.failed {
+		s.failed = true
+		return errors.New("connection reset")
+	}
+	return s.resetterStore.IncrementAttempts(ctx, id, lastError, nextRetryAt)
+}
+
+// TestRelay_PublishKeyHoldsUntilStaleRecoveryAfterAFailedRetryWrite: when
+// the failed entry's retry could not be recorded, it stays claimed until
+// stale recovery returns it. The rest of its key is held until then, not
+// only for the first backoff, so a-1 never overtakes a-0.
+func TestRelay_PublishKeyHoldsUntilStaleRecoveryAfterAFailedRetryWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &resetterStore{}
+		seedKeyed(t, inner, "a", "a")
+		store := &incrementFailsOnce{resetterStore: inner}
+		pub := &scriptedPublisher{fail: map[string]bool{"a-0": true}}
+		relay := outbox.NewRelay(store, pub, quietLogger(),
+			outbox.WithPollInterval(100*time.Millisecond),
+			outbox.WithStaleDuration(10*time.Second),
+			outbox.WithoutPublishTimeout(),
+			outbox.WithPublishKey(byRoutingKey),
+		)
+		stop := startRelay(t, relay)
+		defer stop()
+
+		synctest.Wait()
+		pub.mu.Lock()
+		pub.fail = nil
+		pub.mu.Unlock()
+
+		time.Sleep(5 * time.Second) // fake time: well past the first backoff
+		published, _ := pub.snapshot()
+		assert.Empty(t, published, "a-1 must wait for a-0, which waits for stale recovery")
+
+		time.Sleep(20 * time.Second) // fake time: past stale recovery
+		published, _ = pub.snapshot()
+		assert.Equal(t, []string{"a-0", "a-1"}, published)
+	})
+}
