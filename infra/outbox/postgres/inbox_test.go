@@ -18,17 +18,12 @@ type fakeTx struct {
 	insertRows int64
 	commit     bool
 	rollback   bool
-	savepoints []*fakeTx
+	savepoint  []string // SAVEPOINT, RELEASE and ROLLBACK TO statements
 }
 
-// Begin opens a savepoint.
-func (f *fakeTx) Begin(context.Context) (pgx.Tx, error) {
-	sp := &fakeTx{insertRows: f.insertRows}
-	f.savepoints = append(f.savepoints, sp)
-	return sp, nil
-}
-func (f *fakeTx) Commit(context.Context) error   { f.commit = true; return nil }
-func (f *fakeTx) Rollback(context.Context) error { f.rollback = true; return nil }
+func (f *fakeTx) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("unexpected Begin") }
+func (f *fakeTx) Commit(context.Context) error          { f.commit = true; return nil }
+func (f *fakeTx) Rollback(context.Context) error        { f.rollback = true; return nil }
 func (f *fakeTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
 	return 0, nil
 }
@@ -38,6 +33,12 @@ func (f *fakeTx) Prepare(context.Context, string, string) (*pgconn.StatementDesc
 	return nil, nil
 }
 func (f *fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	for _, prefix := range []string{"SAVEPOINT", "RELEASE SAVEPOINT", "ROLLBACK TO SAVEPOINT"} {
+		if strings.HasPrefix(sql, prefix) {
+			f.savepoint = append(f.savepoint, prefix)
+			return pgconn.NewCommandTag(""), nil
+		}
+	}
 	if !strings.Contains(sql, "INSERT INTO inbox_entries") {
 		return pgconn.NewCommandTag(""), fmt.Errorf("unexpected SQL: %s", sql)
 	}
@@ -156,16 +157,15 @@ func TestProcessInTx_RunsInASavepointAndLeavesCommitToCaller(t *testing.T) {
 	result, err := store.ProcessInTx(ctx, "orders.billing", "msg-1", func(context.Context) error { return nil })
 	require.NoError(t, err)
 	assert.False(t, result.Duplicate)
-	require.Len(t, tx.savepoints, 1)
-	assert.True(t, tx.savepoints[0].commit, "the savepoint is released")
+	assert.Equal(t, []string{"SAVEPOINT", "RELEASE SAVEPOINT"}, tx.savepoint, "the savepoint is released")
 	assert.False(t, tx.commit)
 	assert.False(t, tx.rollback)
 
 	want := errors.New("domain rejected")
 	_, err = store.Process(ctx, "orders.billing", "msg-2", func(context.Context) error { return want })
 	require.ErrorIs(t, err, want)
-	require.Len(t, tx.savepoints, 2)
-	assert.True(t, tx.savepoints[1].rollback, "a handler error undoes the claim with the handler's work")
+	assert.Equal(t, []string{"SAVEPOINT", "RELEASE SAVEPOINT", "SAVEPOINT", "ROLLBACK TO SAVEPOINT", "RELEASE SAVEPOINT"}, tx.savepoint,
+		"a handler error undoes the claim with the handler's work")
 	assert.False(t, tx.rollback, "and leaves the caller's transaction to the caller")
 }
 

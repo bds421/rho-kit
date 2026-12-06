@@ -54,7 +54,7 @@ func TestNestedAcquireGuard_AllowsAcquiresOutsideAnOpenTransaction(t *testing.T)
 			&fakeTx{conn: new(jpgx.Conn)}),
 	}
 	var ended context.Context
-	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{conn: held}), func(ctx context.Context) error {
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{conn: held}), 0, func(ctx context.Context) error {
 		ended = ctx
 		return nil
 	}))

@@ -251,14 +251,19 @@ pool once enough callers do it at once.
   writes commit or roll back with the outermost transaction. `fn` returning
   an error rolls back to the savepoint, undoing only `fn`'s writes, and the
   caller decides: return the error and everything rolls back, or go on. A
-  failed statement inside `fn` leaves the outer transaction usable. This is
+  panic rolls back to the savepoint too. When `fn` swallows a failed
+  statement and returns nil, the release fails; `InTx` rolls back to the
+  savepoint and returns that error, because `fn`'s work did not happen.
+  The outer transaction stays usable in every case. The kit names and ends
+  the savepoints itself (`rho_kit_sp_N`). This is
   what a service's own `InTx` meant before it was nested, minus committing
   on its own.
 - Stores call `pool.Querier(ctx)` per operation: the context's transaction,
   else the pool. `pgxbackend.Querier` has the method set of sqlc's pgx/v5
   `DBTX`, so `queries.New(pool.Querier(ctx))` needs no special case.
 - `pgxbackend.TxFromContext(ctx)` returns the transaction (inside a nested
-  `InTx`, its savepoint) for APIs that take a `pgx.Tx`, such as River's
+  `InTx`, the outermost one, whose statements run in the savepoint; never
+  commit or roll it back) for APIs that take a `pgx.Tx`, such as River's
   `InsertTx` or `riverqueue.Publisher.EnqueueTx`.
 - `infra/outbox/postgres.WithTx`/`TxFromContext`/`RequireTx` share the
   context key, so an outbox write inside `InTx` is part of the business
@@ -274,8 +279,12 @@ pool once enough callers do it at once.
   rollback without taking a second connection while the transaction holds
   one; `observability/auditlog/postgres` appends refusals and failures this
   way. `fn`'s error is returned by the outermost `InTx`, joined with the
-  transaction's own. A crash between the end and `fn` loses `fn`'s work. It
-  returns false outside an `InTx` transaction (none, or one from `WithTx`).
+  transaction's own. Each `fn` gets its own deadline,
+  `Config.AfterEndTimeout` (`DefaultAfterEndTimeout`, 5 s); a timed-out
+  audit append counts as a failed one. A crash between the end and `fn`
+  loses `fn`'s work. It
+  returns false outside an `InTx` transaction (none, one from `WithTx`,
+  or one whose queue already ran), and the caller does the work itself.
 - A ctx kept past its transaction (a goroutine started inside `fn`) fails
   with `ErrTxDone` (also `errors.Is(err, pgx.ErrTxClosed)`) in `InTx` and on
   every `Querier` call. A transaction is not safe for concurrent use: a

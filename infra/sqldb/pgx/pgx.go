@@ -99,6 +99,10 @@ type Config struct {
 	// is free, which a test pool with spare connections always has.
 	RefuseNestedAcquire bool
 
+	// AfterEndTimeout bounds each function [AfterEnd] queued on a
+	// transaction of this pool. Default: [DefaultAfterEndTimeout].
+	AfterEndTimeout time.Duration
+
 	// AllowPlaintextLoopbackForTests opts out of the unconditional
 	// sslmode check, but ONLY when the DSN's host resolves to a
 	// loopback address (127.0.0.0/8 or ::1) — the connection literally
@@ -151,6 +155,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("allow_plaintext_loopback_for_tests", c.AllowPlaintextLoopbackForTests),
 		slog.Bool("allow_sslmode_require", c.AllowSSLModeRequire),
 		slog.Bool("refuse_nested_acquire", c.RefuseNestedAcquire),
+		slog.Duration("after_end_timeout", c.AfterEndTimeout),
 		slog.Int("max_conns", int(c.MaxConns)),
 		slog.Int("min_conns", int(c.MinConns)),
 		slog.Duration("max_conn_lifetime", c.MaxConnLifetime),
@@ -162,7 +167,8 @@ func (c Config) LogValue() slog.Value {
 // Pool wraps *pgxpool.Pool. Use [Pool.Pool] to access the underlying
 // pgxpool for advanced operations the kit doesn't expose directly.
 type Pool struct {
-	pool *pgxpool.Pool
+	pool            *pgxpool.Pool
+	afterEndTimeout time.Duration
 }
 
 const (
@@ -241,7 +247,7 @@ func Connect(ctx context.Context, cfg Config) (*Pool, error) {
 	if err != nil {
 		return nil, redact.WrapError("pgx: connect", err)
 	}
-	return &Pool{pool: pool}, nil
+	return &Pool{pool: pool, afterEndTimeout: cfg.AfterEndTimeout}, nil
 }
 
 // Pool returns the underlying pgxpool. Use sparingly — anything the

@@ -13,8 +13,12 @@ refusal audited inside `InTx` being written before `LogE` returns (below).
   on the caller's connection, never a second one. Its success releases
   the savepoint, and its writes commit or roll back with the outermost
   transaction. Its error rolls back to the savepoint, undoing only its
-  own writes, and the caller decides whether to go on or fail; a failed
-  statement inside it no longer leaves the whole transaction aborted.
+  own writes, and the caller decides whether to go on or fail; so does a
+  panic. When it swallows a failed statement and returns nil, the
+  release fails, and `InTx` rolls back to the savepoint and returns that
+  error. The outer transaction stays usable in every case; the kit names
+  and ends the savepoints itself. Inside it, `TxFromContext` returns the
+  outermost transaction, whose statements run in the savepoint.
   Before, a nested failure kept its writes in the transaction, and an
   outer caller that went on after it committed them. Each nested call
   costs two statements (`SAVEPOINT`, `RELEASE`).
@@ -45,7 +49,9 @@ refusal audited inside `InTx` being written before `LogE` returns (below).
   survive a rollback without a second connection while the transaction
   holds one. Its error is returned by the outermost `InTx`, joined with
   the transaction's own; a crash between the end and `fn` loses `fn`'s
-  work.
+  work. Each `fn` runs with its own deadline, `Config.AfterEndTimeout`
+  (default `DefaultAfterEndTimeout`, 5 s). A function offered after the
+  queue ran is refused (`false`), so its caller does the work itself.
 - **feature: `RunInTx(ctx, begin, fn)` is `InTx` for code that begins the
   outermost transaction itself.** `Pool.InTx` is built on it.
 
@@ -59,7 +65,8 @@ refusal audited inside `InTx` being written before `LogE` returns (below).
   no longer holds one connection while waiting for another, and a refusal
   logged after a joined success entry no longer fails with
   `ErrChainHeld`. `LogE` returns nil for a queued event; a failed append
-  is logged, counted as a drop and returned by that `InTx`. A crash
+  is logged, counted as a drop and returned by that `InTx`; so is one
+  that ran past the after-end deadline. A crash
   between the end of the transaction and the append loses the entry. The
   event keeps the time it was logged; the chain holds the order of the
   appends and verifies. Outside `InTx` nothing changes.

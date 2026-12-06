@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -41,8 +43,13 @@ type Querier interface {
 // outbox writer see the same transaction.
 type txCtxKey struct{}
 
+// DefaultAfterEndTimeout bounds each function [AfterEnd] queued when
+// [Config.AfterEndTimeout] is zero or the transaction came from [RunInTx].
+const DefaultAfterEndTimeout = 5 * time.Second
+
 // txState is one transaction (or savepoint) carried by a context.
 type txState struct {
+	// tx is the outermost transaction; a savepoint's statements run on it.
 	tx     pgx.Tx
 	parent *txState
 	// ended is set when the InTx callback that owns tx returns, before
@@ -53,8 +60,12 @@ type txState struct {
 	// owned marks a transaction InTx began and ends (not one from WithTx).
 	owned bool
 
-	mu       sync.Mutex
-	afterEnd []func(context.Context) error // AfterEnd, on the outermost state
+	// The fields below are used on the outermost state only.
+	savepoints      atomic.Int64 // names the next savepoint
+	afterEndTimeout time.Duration
+	mu              sync.Mutex
+	afterEnd        []func(context.Context) error // queued by AfterEnd
+	drained         bool                          // runAfterEnd took the queue
 }
 
 // root returns the outermost transaction s is nested in.
@@ -68,19 +79,21 @@ func (s *txState) root() *txState {
 // AfterEnd queues fn to run right after the outermost transaction ctx
 // carries ends, on commit and on rollback alike, once its connection is
 // back in the pool. fn gets a ctx without the transaction that is not
-// canceled with the caller's. Use it for work that must not join the
-// transaction and must not take a second connection while it is open,
-// such as an audit entry that has to survive a rollback. Queued functions
-// run in order; their errors are returned by the outermost [Pool.InTx],
-// joined with the transaction's own. A crash between the end of the
-// transaction and fn loses fn's work.
+// canceled with the caller's but expires after [Config.AfterEndTimeout]
+// ([DefaultAfterEndTimeout] unless set). Use it for work that must not
+// join the transaction and must not take a second connection while it is
+// open, such as an audit entry that has to survive a rollback. Queued
+// functions run in order; their errors are returned by the outermost
+// [Pool.InTx], joined with the transaction's own. A crash between the end
+// of the transaction and fn loses fn's work.
 //
 // AfterEnd returns false, and queues nothing, when ctx carries no
 // transaction begun by [Pool.InTx] (none, one from [WithTx], or one that
-// has ended); the caller then does the work itself.
+// has ended or whose queue already ran); the caller then does the work
+// itself.
 func AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
 	s, ok := stateFrom(ctx)
-	if !ok || fn == nil || s.active() != nil {
+	if !ok || fn == nil {
 		return false
 	}
 	r := s.root()
@@ -89,19 +102,32 @@ func AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Checked under the lock runAfterEnd drains with, so fn is either
+	// queued before the drain or refused.
+	if r.drained || s.active() != nil {
+		return false
+	}
 	r.afterEnd = append(r.afterEnd, fn)
 	return true
 }
 
-// runAfterEnd runs the functions AfterEnd queued on s.
+// runAfterEnd runs the functions AfterEnd queued on s, each with its own
+// deadline.
 func (s *txState) runAfterEnd(ctx context.Context) error {
 	s.mu.Lock()
 	fns := s.afterEnd
 	s.afterEnd = nil
+	s.drained = true
 	s.mu.Unlock()
+	timeout := s.afterEndTimeout
+	if timeout <= 0 {
+		timeout = DefaultAfterEndTimeout
+	}
 	var errs []error
 	for _, fn := range fns {
-		errs = append(errs, fn(context.WithoutCancel(ctx)))
+		fnCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		errs = append(errs, fn(fnCtx))
+		cancel()
 	}
 	return errors.Join(errs...)
 }
@@ -136,10 +162,12 @@ func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
 }
 
 // TxFromContext returns the transaction ctx carries and whether it carries
-// one: inside a nested [Pool.InTx] the savepoint, which is a pgx.Tx too.
-// Pass it where an API takes a pgx.Tx, such as River's InsertTx. A
-// transaction that has ended is still returned; pgx refuses every use of
-// it with pgx.ErrTxClosed.
+// one. Pass it where an API takes a pgx.Tx, such as River's InsertTx;
+// inside a nested [Pool.InTx] it is the outermost transaction, whose
+// statements run inside the savepoint. Never commit or roll it back: the
+// InTx (or WithTx caller) that began it ends it. A transaction that has
+// ended is still returned; pgx refuses every use of it with
+// pgx.ErrTxClosed.
 func TxFromContext(ctx context.Context) (pgx.Tx, bool) {
 	s, ok := stateFrom(ctx)
 	if !ok {
@@ -152,8 +180,8 @@ func TxFromContext(ctx context.Context) (pgx.Tx, bool) {
 // none. Repositories call it per operation, for example
 // gen.New(pool.Querier(ctx)), so the same code runs inside and outside
 // [Pool.InTx] and never takes a second connection inside a transaction.
-// When ctx's transaction has ended, every call on the result fails with
-// [ErrTxDone].
+// When ctx's transaction or savepoint has ended, every call on the result
+// fails with [ErrTxDone].
 func (p *Pool) Querier(ctx context.Context) Querier {
 	if s, ok := stateFrom(ctx); ok {
 		if err := s.active(); err != nil {
@@ -175,28 +203,40 @@ func (p *Pool) Querier(ctx context.Context) Querier {
 // fn returning nil releases the savepoint, and its writes commit or roll
 // back with the outermost transaction. fn returning an error (or
 // panicking) rolls back to the savepoint, undoing only fn's writes, and
-// returns the error; the caller decides whether its transaction goes on
-// or fails. A failed SQL statement inside fn leaves the outer transaction
-// usable after that rollback.
+// returns the error (or re-raises the panic); the caller decides whether
+// its transaction goes on or fails. When fn returns nil although a
+// statement inside it failed (it swallowed the error), the release fails;
+// InTx then rolls back to the savepoint, so fn's writes are undone and the
+// outer transaction stays usable, and returns the release error, because
+// fn's work did not happen. In every case the outer transaction stays
+// usable.
 //
 // A ctx whose transaction has ended fails with [ErrTxDone]; one whose
 // transaction already runs a nested InTx fails with [ErrTxConcurrentUse].
 // A goroutine started inside fn must not use fn's ctx for queries while fn
 // still does, and not after fn returns.
 func (p *Pool) InTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	if _, nested := stateFrom(ctx); !nested && (p == nil || p.pool == nil) {
+	if _, nested := stateFrom(ctx); nested {
+		return runTx(ctx, nil, 0, fn)
+	}
+	if p == nil || p.pool == nil {
 		return errors.New("pgx: InTx on a closed or uninitialised pool")
 	}
-	return RunInTx(ctx, func(ctx context.Context) (pgx.Tx, error) {
+	return runTx(ctx, func(ctx context.Context) (pgx.Tx, error) {
 		return p.pool.Begin(ctx)
-	}, fn)
+	}, p.afterEndTimeout, fn)
 }
 
 // RunInTx is [Pool.InTx] for code that begins the outermost transaction
 // itself, for example with pgx.TxOptions or through an interface over a
 // pool: begin runs only when ctx carries no transaction, and everything
-// else (savepoints, [ErrTxDone], [AfterEnd]) is the same.
+// else (savepoints, [ErrTxDone], [AfterEnd] with
+// [DefaultAfterEndTimeout]) is the same.
 func RunInTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), fn func(ctx context.Context) error) error {
+	return runTx(ctx, begin, DefaultAfterEndTimeout, fn)
+}
+
+func runTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), afterEndTimeout time.Duration, fn func(ctx context.Context) error) error {
 	if fn == nil {
 		return errors.New("pgx: InTx requires a non-nil function")
 	}
@@ -206,11 +246,13 @@ func RunInTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), f
 	if begin == nil {
 		return errors.New("pgx: RunInTx requires a begin function")
 	}
-	return runInTx(ctx, nil, begin, fn)
+	return runInTx(ctx, begin, afterEndTimeout, fn)
 }
 
-// runNested runs fn in a savepoint of outer.
-func runNested(ctx context.Context, outer *txState, fn func(context.Context) error) error {
+// runNested runs fn in a savepoint of outer. The kit names and ends the
+// savepoint itself, so it can roll back to it whatever went wrong,
+// including a failed release.
+func runNested(ctx context.Context, outer *txState, fn func(context.Context) error) (err error) {
 	if err := outer.active(); err != nil {
 		return err
 	}
@@ -218,17 +260,61 @@ func runNested(ctx context.Context, outer *txState, fn func(context.Context) err
 		return ErrTxConcurrentUse
 	}
 	defer outer.nested.Store(false)
-	return runInTx(ctx, outer, outer.tx.Begin, fn)
+	root := outer.root()
+	name := "rho_kit_sp_" + strconv.FormatInt(root.savepoints.Add(1), 10)
+	if _, err := root.tx.Exec(ctx, "SAVEPOINT "+name); err != nil {
+		return redact.WrapError("pgx: begin savepoint", err)
+	}
+	state := &txState{tx: root.tx, parent: outer}
+	released := false
+	defer func() {
+		state.ended.Store(true)
+		if released {
+			return
+		}
+		rbErr := rollbackToSavepoint(context.WithoutCancel(ctx), root.tx, name)
+		if r := recover(); r != nil {
+			panic(r)
+		}
+		if rbErr != nil {
+			err = errors.Join(err, rbErr)
+		}
+	}()
+	err = fn(context.WithValue(ctx, txCtxKey{}, state))
+	state.ended.Store(true)
+	if err != nil {
+		return err
+	}
+	if _, relErr := root.tx.Exec(ctx, "RELEASE SAVEPOINT "+name); relErr != nil {
+		// Most often a statement inside fn failed and fn went on; the
+		// deferred rollback to the savepoint makes the outer usable again.
+		return redact.WrapError("pgx: release savepoint (its writes are rolled back)", relErr)
+	}
+	released = true
+	return nil
 }
 
-// runInTx owns one transaction or savepoint lifecycle; split from InTx for
-// unit tests.
-func runInTx(ctx context.Context, parent *txState, begin func(context.Context) (pgx.Tx, error), fn func(context.Context) error) (err error) {
+// rollbackToSavepoint undoes a savepoint's writes and drops it.
+func rollbackToSavepoint(ctx context.Context, tx pgx.Tx, name string) error {
+	if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+name); err != nil {
+		if errors.Is(err, pgx.ErrTxClosed) {
+			return nil
+		}
+		return redact.WrapError("pgx: roll back to savepoint", err)
+	}
+	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		return redact.WrapError("pgx: release rolled-back savepoint", err)
+	}
+	return nil
+}
+
+// runInTx owns one outermost transaction; split from InTx for unit tests.
+func runInTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), afterEndTimeout time.Duration, fn func(context.Context) error) (err error) {
 	tx, err := begin(ctx)
 	if err != nil {
 		return redact.WrapError("pgx: begin transaction", err)
 	}
-	state := &txState{tx: tx, parent: parent, owned: parent == nil}
+	state := &txState{tx: tx, owned: true, afterEndTimeout: afterEndTimeout}
 	committed := false
 	defer func() {
 		state.ended.Store(true)

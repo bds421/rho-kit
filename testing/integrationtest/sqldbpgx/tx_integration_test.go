@@ -123,3 +123,48 @@ func TestRefuseNestedAcquire(t *testing.T) {
 		return pool.Notify(ctx, "tx_items", "")
 	}), "Notify runs in the transaction")
 }
+
+// A nested fn that swallows a failed statement and returns nil: the
+// release fails, InTx rolls back to the savepoint and returns that error,
+// and the outer transaction goes on and commits.
+func TestInTx_NestedSwallowedFailureLeavesTheOuterUsable(t *testing.T) {
+	pool := txPool(t)
+	ctx := t.Context()
+	require.NoError(t, insertItem(ctx, pool, "taken"))
+
+	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
+		err := pool.InTx(ctx, func(ctx context.Context) error {
+			require.NoError(t, insertItem(ctx, pool, "inner"))
+			_ = insertItem(ctx, pool, "taken") // a unique violation, ignored
+			return nil
+		})
+		require.Error(t, err, "the inner work did not happen")
+		return insertItem(ctx, pool, "outer-after")
+	}))
+	assert.True(t, itemExists(t, pool, "outer-after"))
+	assert.False(t, itemExists(t, pool, "inner"), "rolled back with its savepoint")
+}
+
+// A panic inside a nested InTx rolls back its savepoint; the outer stays
+// usable, then rolls back as the panic passes, which surfaces once.
+func TestInTx_NestedPanic(t *testing.T) {
+	pool := txPool(t)
+	ctx := t.Context()
+	assert.PanicsWithValue(t, "kaboom", func() {
+		_ = pool.InTx(ctx, func(ctx context.Context) error {
+			require.NoError(t, insertItem(ctx, pool, "outer"))
+			defer func() {
+				r := recover()
+				require.NoError(t, insertItem(ctx, pool, "outer-after-panic"), "the outer is usable")
+				panic(r)
+			}()
+			return pool.InTx(ctx, func(ctx context.Context) error {
+				require.NoError(t, insertItem(ctx, pool, "inner"))
+				panic("kaboom")
+			})
+		})
+	})
+	for _, name := range []string{"outer", "inner", "outer-after-panic"} {
+		assert.False(t, itemExists(t, pool, name), name)
+	}
+}

@@ -3,9 +3,12 @@ package pgx
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	jpgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,17 +21,21 @@ type fakeTx struct {
 	commitErr          error
 	closed             bool
 	conn               *jpgx.Conn
-	savepoints         []*fakeTx
+	stmts              []string
+	failRelease        bool
 }
 
-// Begin opens a savepoint on the same connection.
-func (f *fakeTx) Begin(context.Context) (jpgx.Tx, error) {
+// Exec records the statement; a release fails when failRelease is set, as
+// it does after a failed statement inside the savepoint.
+func (f *fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if f.closed {
-		return nil, jpgx.ErrTxClosed
+		return pgconn.CommandTag{}, jpgx.ErrTxClosed
 	}
-	sp := &fakeTx{conn: f.conn}
-	f.savepoints = append(f.savepoints, sp)
-	return sp, nil
+	f.stmts = append(f.stmts, sql)
+	if f.failRelease && strings.HasPrefix(sql, "RELEASE SAVEPOINT") && !strings.Contains(strings.Join(f.stmts, ";"), "ROLLBACK TO") {
+		return pgconn.CommandTag{}, errors.New("current transaction is aborted")
+	}
+	return pgconn.CommandTag{}, nil
 }
 
 func (f *fakeTx) Conn() *jpgx.Conn { return f.conn }
@@ -75,7 +82,7 @@ func TestQuerier_PrefersContextTx(t *testing.T) {
 
 func TestRunInTx_CommitsOnSuccess(t *testing.T) {
 	tx := &fakeTx{}
-	err := runInTx(context.Background(), nil, beginWith(tx), func(ctx context.Context) error {
+	err := runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
 		got, ok := TxFromContext(ctx)
 		require.True(t, ok)
 		assert.Same(t, tx, got)
@@ -89,7 +96,7 @@ func TestRunInTx_CommitsOnSuccess(t *testing.T) {
 func TestRunInTx_RollsBackOnError(t *testing.T) {
 	tx := &fakeTx{}
 	boom := errors.New("boom")
-	err := runInTx(context.Background(), nil, beginWith(tx), func(context.Context) error { return boom })
+	err := runInTx(context.Background(), beginWith(tx), 0, func(context.Context) error { return boom })
 	require.ErrorIs(t, err, boom)
 	assert.Zero(t, tx.commits)
 	assert.Equal(t, 1, tx.rollbacks)
@@ -98,7 +105,7 @@ func TestRunInTx_RollsBackOnError(t *testing.T) {
 func TestRunInTx_RollsBackAndRepanics(t *testing.T) {
 	tx := &fakeTx{}
 	assert.PanicsWithValue(t, "kaboom", func() {
-		_ = runInTx(context.Background(), nil, beginWith(tx), func(context.Context) error { panic("kaboom") })
+		_ = runInTx(context.Background(), beginWith(tx), 0, func(context.Context) error { panic("kaboom") })
 	})
 	assert.Zero(t, tx.commits)
 	assert.Equal(t, 1, tx.rollbacks)
@@ -106,15 +113,15 @@ func TestRunInTx_RollsBackAndRepanics(t *testing.T) {
 
 func TestRunInTx_CommitAndBeginErrors(t *testing.T) {
 	tx := &fakeTx{commitErr: errors.New("secret driver detail")}
-	err := runInTx(context.Background(), nil, beginWith(tx), func(context.Context) error { return nil })
+	err := runInTx(context.Background(), beginWith(tx), 0, func(context.Context) error { return nil })
 	require.Error(t, err)
 	assert.ErrorIs(t, err, tx.commitErr)
 	assert.NotContains(t, err.Error(), "secret")
 
 	called := false
-	err = runInTx(context.Background(), nil, func(context.Context) (jpgx.Tx, error) {
+	err = runInTx(context.Background(), func(context.Context) (jpgx.Tx, error) {
 		return nil, errors.New("dial")
-	}, func(context.Context) error { called = true; return nil })
+	}, 0, func(context.Context) error { called = true; return nil })
 	require.Error(t, err)
 	assert.False(t, called)
 }
@@ -126,25 +133,45 @@ func TestInTx_NestedRunsInASavepoint(t *testing.T) {
 	err := p.InTx(ctx, func(inner context.Context) error {
 		got, ok := TxFromContext(inner)
 		require.True(t, ok)
-		require.Len(t, outer.savepoints, 1)
-		assert.Same(t, outer.savepoints[0], got)
-		assert.Same(t, outer.savepoints[0], p.Querier(inner).(*fakeTx))
+		assert.Same(t, outer, got, "statements run on the outer transaction, inside the savepoint")
+		assert.Same(t, outer, p.Querier(inner).(*fakeTx))
 		return nil
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, outer.savepoints[0].commits, "success releases the savepoint")
+	assert.Equal(t, []string{"SAVEPOINT rho_kit_sp_1", "RELEASE SAVEPOINT rho_kit_sp_1"}, outer.stmts)
 	assert.Zero(t, outer.commits+outer.rollbacks, "the outer owner ends its transaction")
 
+	outer.stmts = nil
 	boom := errors.New("boom")
 	require.ErrorIs(t, p.InTx(ctx, func(context.Context) error { return boom }), boom)
-	require.Len(t, outer.savepoints, 2)
-	assert.Equal(t, 1, outer.savepoints[1].rollbacks, "a failure rolls back to the savepoint")
+	assert.Equal(t, []string{"SAVEPOINT rho_kit_sp_2", "ROLLBACK TO SAVEPOINT rho_kit_sp_2", "RELEASE SAVEPOINT rho_kit_sp_2"}, outer.stmts,
+		"a failure rolls back to the savepoint")
 	assert.Zero(t, outer.rollbacks, "and leaves the outer transaction to its owner")
+
+	outer.stmts = nil
+	assert.PanicsWithValue(t, "kaboom", func() {
+		_ = p.InTx(ctx, func(context.Context) error { panic("kaboom") })
+	})
+	assert.Contains(t, outer.stmts, "ROLLBACK TO SAVEPOINT rho_kit_sp_3", "a panic rolls back to the savepoint")
+}
+
+// fn returning nil after a failed statement: the release fails, InTx rolls
+// back to the savepoint and returns the release error.
+func TestInTx_NestedFailedReleaseRollsBack(t *testing.T) {
+	outer := &fakeTx{failRelease: true}
+	ctx := WithTx(context.Background(), outer)
+	err := (&Pool{}).InTx(ctx, func(context.Context) error { return nil })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "release savepoint")
+	assert.Equal(t, []string{
+		"SAVEPOINT rho_kit_sp_1", "RELEASE SAVEPOINT rho_kit_sp_1",
+		"ROLLBACK TO SAVEPOINT rho_kit_sp_1", "RELEASE SAVEPOINT rho_kit_sp_1",
+	}, outer.stmts)
 }
 
 func TestInTx_RefusesAnEndedTransaction(t *testing.T) {
 	var kept context.Context
-	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
 		kept = ctx
 		return nil
 	}))
@@ -164,7 +191,7 @@ func TestInTx_RefusesAnEndedTransaction(t *testing.T) {
 func TestInTx_RefusesANestedCtxWhoseParentEnded(t *testing.T) {
 	var kept context.Context
 	p := &Pool{}
-	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
 		return p.InTx(ctx, func(inner context.Context) error { kept = inner; return nil })
 	}))
 	require.ErrorIs(t, p.InTx(kept, func(context.Context) error { return nil }), ErrTxDone)
@@ -180,7 +207,7 @@ func TestInTx_RefusesConcurrentNestedUse(t *testing.T) {
 		return p.InTx(ctx, func(context.Context) error { t.Fatal("ran concurrently"); return nil })
 	})
 	require.ErrorIs(t, err, ErrTxConcurrentUse)
-	assert.Equal(t, 1, outer.savepoints[0].rollbacks)
+	assert.Contains(t, outer.stmts, "ROLLBACK TO SAVEPOINT rho_kit_sp_1")
 	require.NoError(t, p.InTx(ctx, func(context.Context) error { return nil }), "free again once the nested one ended")
 }
 
@@ -202,7 +229,7 @@ func TestAfterEnd_RunsAfterTheOutermostTransactionEnds(t *testing.T) {
 			return err
 		}))
 	}
-	require.NoError(t, runInTx(context.Background(), nil, beginWith(tx), func(ctx context.Context) error {
+	require.NoError(t, runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
 		queue(ctx, "outer", nil)
 		return p.InTx(ctx, func(ctx context.Context) error {
 			queue(ctx, "nested", nil)
@@ -218,7 +245,7 @@ func TestAfterEnd_RunsOnRollbackAndReportsItsError(t *testing.T) {
 	boom, late := errors.New("boom"), errors.New("late")
 	tx := &fakeTx{}
 	ran := false
-	err := runInTx(context.Background(), nil, beginWith(tx), func(ctx context.Context) error {
+	err := runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
 		require.True(t, AfterEnd(ctx, func(context.Context) error { ran = true; return late }))
 		return boom
 	})
@@ -229,7 +256,7 @@ func TestAfterEnd_RunsOnRollbackAndReportsItsError(t *testing.T) {
 
 	ran = false
 	assert.Panics(t, func() {
-		_ = runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+		_ = runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
 			AfterEnd(ctx, func(context.Context) error { ran = true; return nil })
 			panic("kaboom")
 		})
@@ -247,9 +274,34 @@ func TestAfterEnd_RefusesWithoutAnOwnedTransaction(t *testing.T) {
 		return nil
 	}))
 	var kept context.Context
-	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
 		kept = ctx
 		return nil
 	}))
 	assert.False(t, AfterEnd(kept, fn), "an ended transaction")
+}
+
+func TestAfterEnd_GivesEachFunctionADeadline(t *testing.T) {
+	var deadline time.Time
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), time.Second, func(ctx context.Context) error {
+		require.True(t, AfterEnd(ctx, func(ctx context.Context) error {
+			var ok bool
+			deadline, ok = ctx.Deadline()
+			assert.True(t, ok)
+			return nil
+		}))
+		return nil
+	}))
+	assert.WithinDuration(t, time.Now().Add(time.Second), deadline, time.Second)
+}
+
+// A function queued after the queue was drained would never run, so
+// AfterEnd refuses it and the caller does the work itself.
+func TestAfterEnd_RefusesOnceTheQueueRan(t *testing.T) {
+	s := &txState{tx: &fakeTx{}, owned: true}
+	ctx := context.WithValue(context.Background(), txCtxKey{}, s)
+	require.True(t, AfterEnd(ctx, func(context.Context) error { return nil }))
+	require.NoError(t, s.runAfterEnd(context.Background()))
+	assert.False(t, AfterEnd(ctx, func(context.Context) error { t.Fatal("lost"); return nil }),
+		"the transaction is not marked ended yet, but its queue already ran")
 }
