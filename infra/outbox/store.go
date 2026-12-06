@@ -151,12 +151,16 @@ type RelayStore interface {
 // same guard the outcome methods use. The relay treats this as
 // best-effort: failures are logged and never block shutdown.
 //
-// The relay detects support via a runtime type assertion, so existing
-// [RelayStore] implementations remain valid without change.
+// The relay detects support via a runtime type assertion, so other
+// [RelayStore] implementations remain valid; [WithPublishKey] requires it,
+// to hold back the rest of a key after a failed entry.
 type PendingResetter interface {
 	// ResetPending returns the listed claimed rows to "pending" so they
-	// become eligible for re-claim. ids that no longer belong to the
-	// caller's claim (re-claimed, published, failed, or deleted) MUST be
-	// skipped silently rather than reported as an error.
-	ResetPending(ctx context.Context, ids []string) error
+	// become eligible for re-claim. A non-zero notBefore also makes them
+	// due no earlier than that time (the relay holds back a key's later
+	// entries until its failed entry retries); zero leaves when they are
+	// due as it was. ids that no longer belong to the caller's claim
+	// (re-claimed, published, failed, or deleted) MUST be skipped silently
+	// rather than reported as an error.
+	ResetPending(ctx context.Context, ids []string, notBefore time.Time) error
 }

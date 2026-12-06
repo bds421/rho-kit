@@ -423,8 +423,10 @@ Run one or more relays as lifecycle components:
 
 ```go
 relay := outbox.NewRelay(store, publisher, logger,
-    outbox.WithRetention(7*24*time.Hour),
     outbox.WithFailedRetention(30*24*time.Hour),
+    // Order per key, eight keys at once.
+    outbox.WithMaxConcurrentPublishes(8),
+    outbox.WithPublishKey(func(e outbox.Entry) string { return e.RoutingKey }),
 )
 runner.Add(relay)
 ```
@@ -437,8 +439,16 @@ cleans old published/failed rows on startup plus periodic cleanup ticks. Keep
 `WithFailedRetention` long enough for incident review. Delivery is at least once:
 a crash re-publishes at most one batch that went out but was not yet marked.
 First attempts go out in claim order per relay; a retry goes out when it is due,
-after the rows that followed it. A consumer that needs order per key orders by
-its own key (package doc, "Delivery and ordering").
+after the rows that followed it. `WithPublishKey` splits each batch by key: a
+key's rows go out one after another, up to `WithMaxConcurrentPublishes` keys at
+once, and a failed row holds back the rest of its key until its retry. That
+order holds per relay; across replicas a consumer that needs order per key
+orders by its own key (package doc, "Delivery and ordering").
+
+Published rows are kept for 10 minutes by default (`WithRetention`). The kit's
+migration vacuums `outbox_entries` after a fixed count of dead rows; a long
+retention makes every vacuum longer, and the claim reads past dead index
+entries until it ends.
 
 For prompt delivery, call `relay.Wake()` after the transaction has successfully
 committed, or when a dedicated PostgreSQL listener receives a committed outbox

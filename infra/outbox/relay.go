@@ -16,7 +16,7 @@ const (
 	defaultPollInterval     = 1 * time.Second
 	defaultBatchSize        = 100
 	defaultMaxAttempts      = 10
-	defaultRetention        = 7 * 24 * time.Hour  // 7 days
+	defaultRetention        = 10 * time.Minute    // see WithRetention
 	defaultFailedRetention  = 30 * 24 * time.Hour // 30 days for entries in StatusFailed
 	defaultStaleDuration    = 5 * time.Minute
 	defaultPublishTimeout   = 2 * time.Minute
@@ -61,6 +61,11 @@ type Relay struct {
 	failedRetention      time.Duration
 	staleDuration        time.Duration
 	publishTimeout       time.Duration
+	// publishKey, when set, publishes a batch by key (WithPublishKey).
+	publishKey func(Entry) string
+	// keyHolds are the keys held back after a failed entry (keyHold). Only
+	// the poll goroutine touches it.
+	keyHolds map[string]keyHold
 
 	cancel    context.CancelFunc
 	mu        sync.Mutex
@@ -134,7 +139,20 @@ func WithMaxAttempts(n int) RelayOption {
 }
 
 // WithRetention sets how long published entries are kept before cleanup.
-// Default: 7 days.
+// Default: 10 minutes. A published row has no part in delivery any more
+// (consumers deduplicate on their side, see the inbox), so it is kept only
+// long enough to look at what just went out; with the default the cleanup
+// runs every minute and the table holds about the last ten minutes of
+// traffic.
+//
+// A long retention is not free. Every entry leaves dead row versions and
+// index entries behind as it is claimed, published and deleted, and
+// vacuum removes them by scanning the whole table and every index. The
+// more published rows the table keeps, the longer each vacuum takes, and
+// until it ends FetchPending reads past the dead entries of the pending
+// index on every claim, so claims slow down as traffic grows. Keep
+// published entries elsewhere (a log or an archive table) when they are
+// needed for longer.
 func WithRetention(d time.Duration) RelayOption {
 	if d <= 0 {
 		panic("outbox: WithRetention requires a positive duration")
@@ -213,7 +231,8 @@ func WithoutPublishTimeout() RelayOption {
 // where Publisher latency dominates poll cycle time.
 //
 // Setting this above 1 means entries go out of FIFO order; downstream
-// consumers that rely on strict ordering should keep the default. The
+// consumers that rely on order per key combine it with [WithPublishKey],
+// which keeps each key's order and runs n keys at once. The
 // batch's published entries are still marked with one call after the
 // batch. Most messaging backends (AMQP, Kafka with single
 // partition, NATS) preserve order in flight only for serial publish from
@@ -269,6 +288,12 @@ func NewRelay(store RelayStore, publisher Publisher, logger *slog.Logger, opts .
 			panic("outbox: Relay option must not be nil")
 		}
 		opt(r)
+	}
+	if r.publishKey != nil {
+		if _, ok := store.(PendingResetter); !ok {
+			panic("outbox: WithPublishKey requires a store that implements PendingResetter")
+		}
+		r.keyHolds = make(map[string]keyHold)
 	}
 	if r.publishTimeout > 0 && r.publishTimeout >= r.staleDuration {
 		r.logger.Warn("outbox relay: publish_timeout >= stale_duration — long publishes may be reset before completing, causing duplicate sends",
@@ -463,7 +488,7 @@ func (r *Relay) resetClaimedOnShutdown() {
 	if len(ids) == 0 {
 		return
 	}
-	if err := resetter.ResetPending(r.shutdownWriteCtx(), ids); err != nil {
+	if err := resetter.ResetPending(r.shutdownWriteCtx(), ids, time.Time{}); err != nil {
 		r.logger.Warn("outbox relay: reset claimed-on-shutdown failed — rows wait for stale recovery",
 			"count", len(ids),
 			redact.Error(err))
@@ -527,10 +552,17 @@ func (r *Relay) poll(ctx context.Context) bool {
 	heartbeat := r.startBatchHeartbeat(ctx, entries)
 	defer heartbeat.stop()
 
-	var published []string
-	if r.maxConcurrentPublish <= 1 {
+	var (
+		published []string
+		held      map[time.Time][]string
+	)
+	switch {
+	case r.publishKey != nil:
+		batch := r.publishByKey(ctx, entries, heartbeat)
+		published, held = batch.published, batch.held
+	case r.maxConcurrentPublish <= 1:
 		published = r.publishInOrder(ctx, entries, heartbeat)
-	} else {
+	default:
 		published = r.publishConcurrently(ctx, entries, heartbeat)
 	}
 	// Stop the heartbeat before the mark. Both are multi-row UPDATEs over the
@@ -539,6 +571,7 @@ func (r *Relay) poll(ctx context.Context) bool {
 	// stay covered until the mark starts, which is one round trip.
 	heartbeat.stop()
 	marked := r.markPublished(ctx, published)
+	r.resetHeld(ctx, held)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -566,7 +599,7 @@ func (r *Relay) publishInOrder(ctx context.Context, entries []Entry, heartbeat *
 		if ctx.Err() != nil {
 			break
 		}
-		if r.publishEntry(ctx, entries[i], heartbeat) {
+		if ok, _ := r.publishEntry(ctx, entries[i], heartbeat); ok {
 			published = append(published, entries[i].ID.String())
 		}
 	}
@@ -602,7 +635,7 @@ func (r *Relay) publishConcurrently(ctx context.Context, entries []Entry, heartb
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if r.publishEntry(ctx, entry, heartbeat) {
+			if ok, _ := r.publishEntry(ctx, entry, heartbeat); ok {
 				mu.Lock()
 				published = append(published, entry.ID.String())
 				mu.Unlock()
@@ -618,8 +651,9 @@ func (r *Relay) publishConcurrently(ctx context.Context, entries []Entry, heartb
 // which ends the entry's part in the batch; a success is left for
 // markPublished, which marks the batch's published entries together; the
 // entry stays heartbeated until the batch's heartbeat stops right before
-// that mark.
-func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchHeartbeat) bool {
+// that mark. On a failure it also returns when the entry is due again (zero
+// when it failed for good).
+func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchHeartbeat) (bool, time.Time) {
 	publishCtx := ctx
 	if r.publishTimeout > 0 {
 		var cancel context.CancelFunc
@@ -632,12 +666,12 @@ func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchH
 	elapsed := time.Since(start)
 
 	if err != nil {
-		r.handlePublishError(ctx, entry, err)
+		retryAt := r.handlePublishError(ctx, entry, err)
 		heartbeat.done(entry.ID.String())
-		return false
+		return false, retryAt
 	}
 	r.recordLatency(elapsed)
-	return true
+	return true, time.Time{}
 }
 
 // markPublished marks the batch's published entries in one store call, so
@@ -786,8 +820,9 @@ func (r *Relay) startBatchHeartbeat(ctx context.Context, entries []Entry) *batch
 	return h
 }
 
-// handlePublishError increments attempts or marks the entry as failed.
-func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr error) {
+// handlePublishError increments attempts or marks the entry as failed. It
+// returns when the entry is due again, or zero when it failed for good.
+func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr error) time.Time {
 	nextAttempt := entry.Attempts + 1
 	errMsg := safePublishError(publishErr)
 
@@ -813,7 +848,7 @@ func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr 
 			"error", errMsg,
 			redact.ErrorChain(publishErr),
 		)
-		return
+		return time.Time{}
 	}
 
 	nextRetryAt := time.Now().UTC().Add(retryBackoff(nextAttempt))
@@ -840,6 +875,7 @@ func (r *Relay) handlePublishError(ctx context.Context, entry Entry, publishErr 
 		"error", errMsg,
 		redact.ErrorChain(publishErr),
 	)
+	return nextRetryAt
 }
 
 // safePublishError renders a publish error into a form safe to persist as

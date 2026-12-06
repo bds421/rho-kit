@@ -48,6 +48,8 @@ func TestStore_WithSchema(t *testing.T) {
 		"idx_outbox_entries_processing_claim_token", "idx_outbox_entries_processing_updated",
 		"idx_outbox_entries_published_at", "outbox_entries_pkey",
 	}, indexes, "the renames must find the indexes in the schema")
+	require.Equal(t, autovacuumOptions, reloptions(t, pool, `"kit outbox".outbox_entries`),
+		"the autovacuum settings must find the table in the schema")
 
 	store := outboxpg.NewWithOptions(pool, outboxpg.WithSchema("kit outbox"))
 	require.NoError(t, store.Insert(ctx, mustEntry()))

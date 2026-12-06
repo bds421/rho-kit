@@ -77,7 +77,7 @@ func TestStore_NilReceiverReturnsError(t *testing.T) {
 	_, err = s.CountPending(ctx)
 	assert.Error(t, err)
 
-	err = s.ResetPending(ctx, []string{"x"})
+	err = s.ResetPending(ctx, []string{"x"}, time.Time{})
 	assert.Error(t, err)
 }
 

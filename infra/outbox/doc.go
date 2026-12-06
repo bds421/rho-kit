@@ -69,19 +69,28 @@
 //     a stale recovery took back is reported per row ([ErrStaleState]),
 //     left as it is, and published again by its new owner.
 //
-// There is no order across relay replicas or with WithMaxConcurrentPublishes
-// above 1: each publishes its own claims in parallel with the others. So a
-// consumer that needs order per key must, in every configuration, order by
-// its own key (for example a sequence in the payload) or treat a message as
-// a hint to re-read.
+// There is no order across relay replicas, nor with WithMaxConcurrentPublishes
+// above 1 alone: each publishes its own claims in parallel with the others.
+//
+// [WithPublishKey] gives one relay an order per key, also with
+// WithMaxConcurrentPublishes: a batch is split by key, each key's entries go
+// out one after another in claim order, and up to n keys go out at once. The
+// next batch is claimed when every key is done. Unlike the serial path, a
+// failed entry holds back the rest of its key until its retry (the other
+// keys go on), so a key's entries go out in their order even after a
+// failure; an entry that fails for good holds back its key only for that
+// batch. Across replicas there is still no order: a consumer that needs one
+// in every configuration orders by its own key (for example a sequence in
+// the payload) or treats a message as a hint to re-read.
 //
 // # Dead-letter
 //
 // After maxAttempts (default 10), an entry's status is set to "failed".
 // Failed entries remain in the store for manual inspection or retry until
 // the failed-retention window expires (default 30 days). Published entries
-// are retained for the configured retention period (default 7 days). The
-// relay cleans both states on startup and then periodically while running.
+// are retained for the configured retention period (default 10 minutes, see
+// WithRetention for what a long one costs). The relay cleans both states
+// on startup and then periodically while running.
 //
 // # Usage
 //

@@ -440,7 +440,8 @@ WHERE id = $1 AND status = 'processing' AND claim_token = $4`,
 // started replica can re-claim them immediately rather than waiting out
 // the stale window. It is the [outbox.PendingResetter] capability the
 // relay calls on shutdown for rows it claimed but never finished
-// publishing.
+// publishing, and for a key's entries it held back after a failed one; a
+// non-zero notBefore sets their next_retry_at to it.
 //
 // Each id is fenced on (status='processing' AND claim_token=$tok) using
 // the token this process remembered when it claimed the row, so a row
@@ -448,7 +449,7 @@ WHERE id = $1 AND status = 'processing' AND claim_token = $4`,
 // already published/failed, is skipped silently — never resurrected.
 // claim_token is cleared to NULL on reset so the next claim mints a fresh
 // token. The forgotten ids drop out of the in-process token map.
-func (s *Store) ResetPending(ctx context.Context, ids []string) error {
+func (s *Store) ResetPending(ctx context.Context, ids []string, notBefore time.Time) error {
 	if s == nil || s.pool == nil {
 		return errors.New("outbox/postgres: store not initialized")
 	}
@@ -477,18 +478,25 @@ func (s *Store) ResetPending(ctx context.Context, ids []string) error {
 
 	// Single batched UPDATE ... FROM (VALUES ...) so shutdown under a tight
 	// resetTimeout does not pay N serial round-trips.
-	args := make([]any, 0, len(pairs)*2)
+	// $1 is the not-before time, NULL to keep next_retry_at.
+	var due any
+	if !notBefore.IsZero() {
+		due = notBefore.UTC()
+	}
+	args := make([]any, 1, len(pairs)*2+1)
+	args[0] = due
 	valParts := make([]string, 0, len(pairs))
 	for i, p := range pairs {
-		a := i*2 + 1
-		b := i*2 + 2
-		valParts = append(valParts, fmt.Sprintf("($%d::text, $%d::text)", a, b))
+		a := i*2 + 2
+		b := i*2 + 3
+		valParts = append(valParts, fmt.Sprintf("($%d::uuid, $%d::uuid)", a, b))
 		args = append(args, p.id, p.token)
 	}
 	q := `
 UPDATE outbox_entries AS o
 SET status = 'pending',
     updated_at = NOW(),
+    next_retry_at = COALESCE($1::timestamptz, o.next_retry_at),
     claim_token = NULL
 FROM (VALUES ` + strings.Join(valParts, ", ") + `) AS v(id, token)
 WHERE o.id = v.id AND o.status = 'processing' AND o.claim_token = v.token`

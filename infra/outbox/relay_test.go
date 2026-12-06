@@ -1043,19 +1043,26 @@ func (s *resetterStore) IncrementAttempts(ctx context.Context, id string, lastEr
 	return s.fakeStore.IncrementAttempts(ctx, id, lastError, nextRetryAt)
 }
 
-func (s *resetterStore) ResetPending(ctx context.Context, ids []string) error {
+func (s *resetterStore) ResetPending(ctx context.Context, ids []string, notBefore time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resetCalls++
 	s.resetIDs = append(s.resetIDs, ids...)
 	s.resetCtxHadErr = ctx.Err() != nil
 	s.resetCtxLive = ctx.Err() == nil
-	// Mirror the real store: return the rows to pending so state stays sane.
+	// Mirror the real store: return the rows to pending so state stays sane,
+	// due no earlier than notBefore when it is set.
+	s.fakeStore.mu.Lock()
+	defer s.fakeStore.mu.Unlock()
 	for _, id := range ids {
 		for i := range s.entries {
 			if s.entries[i].ID.String() == id &&
 				s.entries[i].Status == outbox.StatusProcessing {
 				s.entries[i] = withStatus(s.entries[i], outbox.StatusPending)
+				if !notBefore.IsZero() {
+					due := notBefore
+					s.entries[i].NextRetryAt = &due
+				}
 			}
 		}
 	}

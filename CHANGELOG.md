@@ -1,5 +1,46 @@
 # Changelog
 
+## v2.80.0 — 2026-12-06
+
+### infra/outbox
+
+- **feat: `WithPublishKey(key)` publishes a batch by key.** Each key's
+  entries go out one after another in claim order, and up to
+  `WithMaxConcurrentPublishes(n)` keys go out at once (one at a time
+  without it). The next batch is claimed when every key of this one is
+  done, so one relay keeps a key's order across batches. A failed entry
+  holds back the rest of its key: those entries return to pending, due no
+  earlier than the failed entry's retry, and entries of the key claimed
+  before then are held back the same way; other keys go on. An entry that
+  fails for good holds back its key only for that batch. Shutdown, the
+  heartbeat, the per-row mark and the drain work as before. The order
+  holds per relay, not across replicas. The store must implement
+  `PendingResetter`; `NewRelay` panics otherwise. Without a key function
+  the relay publishes as before.
+- **breaking: published entries are kept for 10 minutes by default, not 7
+  days.** A published row has no part in delivery any more, and every one
+  kept makes each vacuum of the table longer, during which the claim reads
+  past dead index entries. `WithRetention` documents that cost. Set
+  `WithRetention` to keep the old window.
+- **breaking: `PendingResetter.ResetPending(ctx, ids, notBefore)`.** A
+  non-zero `notBefore` makes the rows due no earlier than that time; zero
+  leaves when they are due as it was. Other stores implementing it add the
+  parameter.
+
+### infra/outbox/postgres
+
+- **fix: the shutdown reset returns claimed rows to pending.**
+  `ResetPending` compared the `uuid` columns with `text` parameters, so
+  Postgres refused every call; rows claimed at shutdown waited for stale
+  recovery (5 minutes by default) instead of being claimable at once.
+- **feat: the migration `20261206000006_outbox_autovacuum` vacuums and
+  analyzes `outbox_entries` after 1,000 dead rows whatever the table's
+  size** (`autovacuum_vacuum_scale_factor` and
+  `autovacuum_analyze_scale_factor` 0, thresholds 1,000), without a cost
+  delay, so FetchPending does not read past an ever longer tail of dead
+  index entries. Expand-only; `MigrationsInSchema` applies it in the
+  schema. Apply the migrations before deploying.
+
 ## v2.79.2 — 2026-12-06
 
 ### auth/oauth2
