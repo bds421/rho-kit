@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.79.0 — Unreleased
+## v2.79.0 — 2026-12-06
 
 Breaking for callers of `pgxbackend.AfterEnd` (the function gets the
 outcome), for own `auditlog.AfterEnder` Stores (now `TxHooks`), and for
