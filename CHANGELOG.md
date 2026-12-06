@@ -12,8 +12,9 @@
   `NewConnector` now give the default client, and an injected client
   without a transport, the module's bounded shared transport (dial and TLS
   handshake timeouts, idle limits, proxy from the environment); an injected
-  client keeps its own `Timeout`, `CheckRedirect` and `Jar`, which is the
-  one limit on a request, and the caller's `*http.Client` is not changed.
+  client keeps its own `Timeout`, `CheckRedirect` and `Jar`; its `Timeout`,
+  if it sets one, or the request's context bounds the wait for the answer
+  (an injected client without a `Timeout` has no other limit), and the caller's `*http.Client` is not changed.
   An injected client with a transport keeps it. An egress guard (an SSRF
   allowlist) is the caller's injected client. The logout key fetch stays
   bounded as before. `kit-doctor` reports no `default-http-client` finding

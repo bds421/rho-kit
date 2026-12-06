@@ -16,8 +16,9 @@ const defaultTimeout = 10 * time.Second
 // http.DefaultTransport, which any package may change: dial and TLS
 // handshake are bounded, idle connections are limited, the proxy comes from the environment, and one instance is
 // shared so connections are reused. It sets no response-header timeout:
-// every client that uses it has a Timeout, and that is the one limit on a
-// request. A caller that needs an egress guard (an SSRF allowlist) injects
+// the client's Timeout, if it sets one, or the request's context bounds
+// the wait for the answer; an injected client without a Timeout has no
+// other limit. A caller that needs an egress guard (an SSRF allowlist) injects
 // its own client with its own transport, for example from
 // httpx.NewHTTPClient. Tests swap it through export_test.go.
 var defaultTransport = sync.OnceValue(func() http.RoundTripper {

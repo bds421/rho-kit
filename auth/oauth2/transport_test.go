@@ -15,8 +15,8 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The shared transport bounds the dial and the TLS handshake, not the wait
-// for the answer: the client's Timeout is the one limit on a request, so a
-// client injected with 60 s is not cut short earlier.
+// for the answer: the client's Timeout or the request's context bounds it,
+// so a client injected with 60 s is not cut short earlier.
 func TestDefaultTransport_IsBoundedButLeavesTheRequestToTheClient(t *testing.T) {
 	tr, ok := defaultTransport().(*http.Transport)
 	require.True(t, ok)
