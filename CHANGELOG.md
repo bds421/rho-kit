@@ -1,5 +1,44 @@
 # Changelog
 
+## v2.78.0 — Unreleased
+
+Breaking for callers that nest `Pool.InTx`: a nested call runs in a
+savepoint (below).
+
+### infra/sqldb/pgx
+
+- **change: a nested `Pool.InTx` joins the outer transaction → runs in a
+  savepoint of it.** A service called inside another's transaction runs
+  on the caller's connection, never a second one. Its success releases
+  the savepoint, and its writes commit or roll back with the outermost
+  transaction. Its error rolls back to the savepoint, undoing only its
+  own writes, and the caller decides whether to go on or fail; a failed
+  statement inside it no longer leaves the whole transaction aborted.
+  Before, a nested failure kept its writes in the transaction, and an
+  outer caller that went on after it committed them. Each nested call
+  costs two statements (`SAVEPOINT`, `RELEASE`).
+- **feature: `Config.RefuseNestedAcquire` fails an acquire made inside a
+  transaction of the same pool.** Code that holds a transaction and takes
+  a second connection of the same pool (a store that queries the raw
+  `*pgxpool.Pool` inside `InTx`) waits for one more connection while it
+  holds one; enough concurrent callers wedge the pool, and requests end
+  in timeouts. With the option on, such an acquire fails at once with an
+  error wrapping `ErrNestedAcquire` that names the calling function and
+  line. Meant for test pools and development: it costs one context
+  lookup per acquire, and is off by default because it turns a latent
+  wedge into failed requests. Transactions put into the context with
+  `WithTx` are recognised too.
+- **feature: a ctx kept past its transaction fails with `ErrTxDone`.**
+  `InTx` and every call on `Pool.Querier` refuse a context whose
+  transaction's callback has returned, for example in a goroutine
+  started inside it, instead of writing into a finished or finishing
+  transaction. `errors.Is(err, pgx.ErrTxClosed)` holds for it too. A
+  second nested `InTx` on a transaction that already runs one fails with
+  `ErrTxConcurrentUse`: one transaction is not safe for concurrent use.
+- **change: `Pool.Notify` takes its own connection → inside `InTx` runs
+  in the context's transaction.** PostgreSQL delivers the notification
+  when the transaction commits and drops it on a rollback.
+
 ## v2.77.0 — 2026-12-06
 
 Breaking for own `Outcomer` implementations: `MarkPublished` takes the ids

@@ -237,23 +237,73 @@ func TestMigrationsAreExpandOnly(t *testing.T) {
 
 ## Transactions in context
 
-`pgxbackend.Pool.InTx(ctx, fn)` begins a transaction, passes it to `fn` in the
-context, commits on nil, and rolls back on error or panic (re-panicking). A
-nested `InTx` joins the outer transaction instead of nesting. Repositories call
-`pool.Querier(ctx)` (the context transaction, else the pool); the returned
-`pgxbackend.Querier` has the method set of sqlc's pgx/v5 `DBTX`.
-`infra/outbox/postgres.WithTx`/`TxFromContext`/`RequireTx` share the same
-context key, so an outbox write inside `InTx` is part of the business
-transaction.
+Modules of one process that share a pool call each other's services inside
+their own transactions. The transaction travels in the context, so a service
+called inside another's transaction runs on it instead of taking a second
+connection: code that holds one connection and waits for another wedges the
+pool once enough callers do it at once.
+
+- `pgxbackend.Pool.InTx(ctx, fn)` begins a transaction, passes it to `fn` in
+  the context, commits on nil, and rolls back on error or panic
+  (re-panicking).
+- A nested `InTx` (ctx already carries a transaction) runs `fn` in a
+  savepoint on the same connection. `fn` returning nil releases it; its
+  writes commit or roll back with the outermost transaction. `fn` returning
+  an error rolls back to the savepoint, undoing only `fn`'s writes, and the
+  caller decides: return the error and everything rolls back, or go on. A
+  failed statement inside `fn` leaves the outer transaction usable. This is
+  what a service's own `InTx` meant before it was nested, minus committing
+  on its own.
+- Stores call `pool.Querier(ctx)` per operation: the context's transaction,
+  else the pool. `pgxbackend.Querier` has the method set of sqlc's pgx/v5
+  `DBTX`, so `queries.New(pool.Querier(ctx))` needs no special case.
+- `pgxbackend.TxFromContext(ctx)` returns the transaction (inside a nested
+  `InTx`, its savepoint) for APIs that take a `pgx.Tx`, such as River's
+  `InsertTx` or `riverqueue.Publisher.EnqueueTx`.
+- `infra/outbox/postgres.WithTx`/`TxFromContext`/`RequireTx` share the
+  context key, so an outbox write inside `InTx` is part of the business
+  transaction. `Pool.Notify` inside `InTx` runs in the transaction and is
+  delivered on commit.
+- A ctx kept past its transaction (a goroutine started inside `fn`) fails
+  with `ErrTxDone` (also `errors.Is(err, pgx.ErrTxClosed)`) in `InTx` and on
+  every `Querier` call. A transaction is not safe for concurrent use: a
+  goroutine must not query on `fn`'s ctx while `fn` does. A second nested
+  `InTx` on a transaction that already runs one fails with
+  `ErrTxConcurrentUse`; pgx itself refuses overlapping queries on one
+  connection ("conn busy").
 
 ```go
-err := pool.InTx(ctx, func(ctx context.Context) error {
-    if err := queries.New(pool.Querier(ctx)).CreateOrder(ctx, params); err != nil {
-        return err
-    }
-    return outboxWriter.Write(ctx, event)
-})
+// A store: the same code inside and outside a transaction.
+func (s *Store) CreateOrder(ctx context.Context, p queries.CreateOrderParams) error {
+    return queries.New(s.pool.Querier(ctx)).CreateOrder(ctx, p)
+}
+
+// A service: its own transaction, or a savepoint of its caller's.
+func (s *Orders) Place(ctx context.Context, o Order) error {
+    return s.pool.InTx(ctx, func(ctx context.Context) error {
+        if err := s.store.CreateOrder(ctx, o.params()); err != nil {
+            return err
+        }
+        if err := s.stock.Reserve(ctx, o.Items); err != nil { // another module's service
+            return err
+        }
+        return s.outbox.Write(ctx, o.placedEvent())
+    })
+}
 ```
+
+### Refusing nested acquires in tests
+
+`pgxbackend.Config{RefuseNestedAcquire: true}` makes the pool refuse a
+connection to code whose ctx carries an open transaction on another
+connection of the same pool, for example a store that queries the raw
+`*pgxpool.Pool` inside `InTx`. The acquire fails with an error wrapping
+`pgxbackend.ErrNestedAcquire` that names the calling function and line.
+Turn it on for test pools and in development. It costs one context lookup
+per acquire; it is off by default because it turns a latent wedge into
+failed requests. It refuses when a connection is free, which a test pool
+with spare connections always has; transactions put into the context with
+`WithTx` are recognised as well.
 
 ## LISTEN/NOTIFY
 

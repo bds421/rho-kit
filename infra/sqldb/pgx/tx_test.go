@@ -17,7 +17,21 @@ type fakeTx struct {
 	commits, rollbacks int
 	commitErr          error
 	closed             bool
+	conn               *jpgx.Conn
+	savepoints         []*fakeTx
 }
+
+// Begin opens a savepoint on the same connection.
+func (f *fakeTx) Begin(context.Context) (jpgx.Tx, error) {
+	if f.closed {
+		return nil, jpgx.ErrTxClosed
+	}
+	sp := &fakeTx{conn: f.conn}
+	f.savepoints = append(f.savepoints, sp)
+	return sp, nil
+}
+
+func (f *fakeTx) Conn() *jpgx.Conn { return f.conn }
 
 func (f *fakeTx) Commit(context.Context) error {
 	f.commits++
@@ -61,7 +75,7 @@ func TestQuerier_PrefersContextTx(t *testing.T) {
 
 func TestRunInTx_CommitsOnSuccess(t *testing.T) {
 	tx := &fakeTx{}
-	err := runInTx(context.Background(), beginWith(tx), func(ctx context.Context) error {
+	err := runInTx(context.Background(), nil, beginWith(tx), func(ctx context.Context) error {
 		got, ok := TxFromContext(ctx)
 		require.True(t, ok)
 		assert.Same(t, tx, got)
@@ -75,7 +89,7 @@ func TestRunInTx_CommitsOnSuccess(t *testing.T) {
 func TestRunInTx_RollsBackOnError(t *testing.T) {
 	tx := &fakeTx{}
 	boom := errors.New("boom")
-	err := runInTx(context.Background(), beginWith(tx), func(context.Context) error { return boom })
+	err := runInTx(context.Background(), nil, beginWith(tx), func(context.Context) error { return boom })
 	require.ErrorIs(t, err, boom)
 	assert.Zero(t, tx.commits)
 	assert.Equal(t, 1, tx.rollbacks)
@@ -84,7 +98,7 @@ func TestRunInTx_RollsBackOnError(t *testing.T) {
 func TestRunInTx_RollsBackAndRepanics(t *testing.T) {
 	tx := &fakeTx{}
 	assert.PanicsWithValue(t, "kaboom", func() {
-		_ = runInTx(context.Background(), beginWith(tx), func(context.Context) error { panic("kaboom") })
+		_ = runInTx(context.Background(), nil, beginWith(tx), func(context.Context) error { panic("kaboom") })
 	})
 	assert.Zero(t, tx.commits)
 	assert.Equal(t, 1, tx.rollbacks)
@@ -92,36 +106,82 @@ func TestRunInTx_RollsBackAndRepanics(t *testing.T) {
 
 func TestRunInTx_CommitAndBeginErrors(t *testing.T) {
 	tx := &fakeTx{commitErr: errors.New("secret driver detail")}
-	err := runInTx(context.Background(), beginWith(tx), func(context.Context) error { return nil })
+	err := runInTx(context.Background(), nil, beginWith(tx), func(context.Context) error { return nil })
 	require.Error(t, err)
 	assert.ErrorIs(t, err, tx.commitErr)
 	assert.NotContains(t, err.Error(), "secret")
 
 	called := false
-	err = runInTx(context.Background(), func(context.Context) (jpgx.Tx, error) {
+	err = runInTx(context.Background(), nil, func(context.Context) (jpgx.Tx, error) {
 		return nil, errors.New("dial")
 	}, func(context.Context) error { called = true; return nil })
 	require.Error(t, err)
 	assert.False(t, called)
 }
 
-func TestInTx_JoinsExistingTx(t *testing.T) {
+func TestInTx_NestedRunsInASavepoint(t *testing.T) {
 	outer := &fakeTx{}
 	ctx := WithTx(context.Background(), outer)
-	p := &Pool{} // no pool: joining must not begin a new transaction
+	p := &Pool{} // no pool: a nested InTx must not take a connection
 	err := p.InTx(ctx, func(inner context.Context) error {
 		got, ok := TxFromContext(inner)
 		require.True(t, ok)
-		assert.Same(t, outer, got)
+		require.Len(t, outer.savepoints, 1)
+		assert.Same(t, outer.savepoints[0], got)
+		assert.Same(t, outer.savepoints[0], p.Querier(inner).(*fakeTx))
 		return nil
 	})
 	require.NoError(t, err)
-	assert.Zero(t, outer.commits, "the outer owner commits")
-	assert.Zero(t, outer.rollbacks)
+	assert.Equal(t, 1, outer.savepoints[0].commits, "success releases the savepoint")
+	assert.Zero(t, outer.commits+outer.rollbacks, "the outer owner ends its transaction")
 
 	boom := errors.New("boom")
 	require.ErrorIs(t, p.InTx(ctx, func(context.Context) error { return boom }), boom)
-	assert.Zero(t, outer.rollbacks, "a joined failure leaves rollback to the owner")
+	require.Len(t, outer.savepoints, 2)
+	assert.Equal(t, 1, outer.savepoints[1].rollbacks, "a failure rolls back to the savepoint")
+	assert.Zero(t, outer.rollbacks, "and leaves the outer transaction to its owner")
+}
+
+func TestInTx_RefusesAnEndedTransaction(t *testing.T) {
+	var kept context.Context
+	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+		kept = ctx
+		return nil
+	}))
+	p := &Pool{}
+	err := p.InTx(kept, func(context.Context) error { t.Fatal("ran on an ended transaction"); return nil })
+	require.ErrorIs(t, err, ErrTxDone)
+	assert.ErrorIs(t, err, jpgx.ErrTxClosed)
+
+	q := p.Querier(kept)
+	_, err = q.Exec(kept, "SELECT 1")
+	require.ErrorIs(t, err, ErrTxDone)
+	_, err = q.Query(kept, "SELECT 1")
+	require.ErrorIs(t, err, ErrTxDone)
+	require.ErrorIs(t, q.QueryRow(kept, "SELECT 1").Scan(), ErrTxDone)
+}
+
+func TestInTx_RefusesANestedCtxWhoseParentEnded(t *testing.T) {
+	var kept context.Context
+	p := &Pool{}
+	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+		return p.InTx(ctx, func(inner context.Context) error { kept = inner; return nil })
+	}))
+	require.ErrorIs(t, p.InTx(kept, func(context.Context) error { return nil }), ErrTxDone)
+}
+
+func TestInTx_RefusesConcurrentNestedUse(t *testing.T) {
+	outer := &fakeTx{}
+	ctx := WithTx(context.Background(), outer)
+	p := &Pool{}
+	err := p.InTx(ctx, func(context.Context) error {
+		// A second nested InTx on the outer ctx while this one runs is
+		// what a goroutine sharing ctx would do.
+		return p.InTx(ctx, func(context.Context) error { t.Fatal("ran concurrently"); return nil })
+	})
+	require.ErrorIs(t, err, ErrTxConcurrentUse)
+	assert.Equal(t, 1, outer.savepoints[0].rollbacks)
+	require.NoError(t, p.InTx(ctx, func(context.Context) error { return nil }), "free again once the nested one ended")
 }
 
 func TestInTx_RejectsInvalidUse(t *testing.T) {

@@ -1,7 +1,17 @@
 // Package pgx wraps jackc/pgx with the kit's lifecycle and TLS
 // conventions. v2 made pgx the single supported Postgres driver — GORM
-// and MySQL/MariaDB are gone. Use the pgxpool directly for queries, or
-// reach for sqlc when typed query generation is preferred.
+// and MySQL/MariaDB are gone. Query through [Pool.Querier], directly or
+// as the DBTX of sqlc-generated code.
+//
+// Transactions travel in the context. [Pool.InTx] begins one and hands fn
+// a ctx carrying it; [Pool.Querier] returns that transaction, else the
+// pool, so a store runs the same code inside and outside a transaction.
+// A service called inside another's transaction calls InTx again and
+// runs in a savepoint on the same connection: it never takes a second
+// connection, which wedges a shared pool under load, and its failure
+// undoes only its own writes. A ctx kept past its transaction fails with
+// [ErrTxDone]. [Config.RefuseNestedAcquire] makes test pools fail any
+// acquire made while ctx carries an open transaction of the same pool.
 //
 // Postgres features available natively through pgx:
 //
@@ -78,6 +88,17 @@ type Config struct {
 	// connection.
 	PrepareConn func(ctx context.Context, conn *pgx.Conn) (bool, error)
 
+	// RefuseNestedAcquire makes the pool refuse a connection to code whose
+	// ctx carries an open transaction on another connection of this pool
+	// (see [Pool.InTx]): the acquire fails with an error wrapping
+	// [ErrNestedAcquire] that names the caller. Such code holds one
+	// connection while it waits for a second, so enough concurrent callers
+	// wedge the pool. Turn it on in tests and development. It costs one
+	// context lookup per acquire; it is off by default because it turns a
+	// latent wedge into failed requests. It refuses only when a connection
+	// is free, which a test pool with spare connections always has.
+	RefuseNestedAcquire bool
+
 	// AllowPlaintextLoopbackForTests opts out of the unconditional
 	// sslmode check, but ONLY when the DSN's host resolves to a
 	// loopback address (127.0.0.0/8 or ::1) — the connection literally
@@ -129,6 +150,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("client_certificate_configured", c.ClientCertificate != nil),
 		slog.Bool("allow_plaintext_loopback_for_tests", c.AllowPlaintextLoopbackForTests),
 		slog.Bool("allow_sslmode_require", c.AllowSSLModeRequire),
+		slog.Bool("refuse_nested_acquire", c.RefuseNestedAcquire),
 		slog.Int("max_conns", int(c.MaxConns)),
 		slog.Int("min_conns", int(c.MinConns)),
 		slog.Duration("max_conn_lifetime", c.MaxConnLifetime),
@@ -210,6 +232,9 @@ func Connect(ctx context.Context, cfg Config) (*Pool, error) {
 	}
 	if cfg.PrepareConn != nil {
 		pcfg.PrepareConn = cfg.PrepareConn
+	}
+	if cfg.RefuseNestedAcquire {
+		(&nestedAcquireGuard{}).install(pcfg)
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
@@ -455,8 +480,10 @@ func releaseListenConn(ctx context.Context, conn *pgxpool.Conn) {
 	conn.Release()
 }
 
-// Notify sends a NOTIFY on channel with the given payload. Acquires
-// one connection from the pool for the round trip.
+// Notify sends a NOTIFY on channel with the given payload. Inside
+// [Pool.InTx] it runs in ctx's transaction, and PostgreSQL delivers it
+// when that transaction commits (not at all on a rollback); otherwise it
+// takes one connection from the pool for the round trip.
 func (p *Pool) Notify(ctx context.Context, channel, payload string) error {
 	if p == nil || p.pool == nil {
 		return errors.New("pgx: pool is closed")
@@ -465,7 +492,7 @@ func (p *Pool) Notify(ctx context.Context, channel, payload string) error {
 		return errors.New("pgx: Notify channel must not be empty")
 	}
 	// Use SELECT pg_notify so we can pass the payload as a parameter.
-	_, err := p.pool.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
+	_, err := p.Querier(ctx).Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
 	return err
 }
 

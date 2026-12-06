@@ -13,50 +13,113 @@ import (
 	kitpgx "github.com/bds421/rho-kit/infra/sqldb/pgx/v2"
 )
 
-// TestInTx_CommitRollbackPanicJoin drives Pool.InTx against PostgreSQL.
-func TestInTx_CommitRollbackPanicJoin(t *testing.T) {
-	dsn := startPostgres(t)
-	pool, err := kitpgx.Connect(context.Background(), kitpgx.Config{DSN: dsn, AllowPlaintextLoopbackForTests: true})
+// txPool connects a pool that refuses nested acquires, with a table.
+func txPool(t *testing.T) *kitpgx.Pool {
+	t.Helper()
+	pool, err := kitpgx.Connect(t.Context(), kitpgx.Config{
+		DSN: startPostgres(t), AllowPlaintextLoopbackForTests: true, RefuseNestedAcquire: true,
+	})
 	require.NoError(t, err)
-	defer func() { _ = pool.Close() }()
-	ctx := context.Background()
-	_, err = pool.Pool().Exec(ctx, "CREATE TABLE tx_items (name TEXT PRIMARY KEY)")
+	t.Cleanup(func() { _ = pool.Close() })
+	_, err = pool.Pool().Exec(t.Context(), "CREATE TABLE tx_items (name TEXT PRIMARY KEY)")
 	require.NoError(t, err)
-	insert := func(ctx context.Context, name string) error {
-		_, err := pool.Querier(ctx).Exec(ctx, "INSERT INTO tx_items (name) VALUES ($1)", name)
-		return err
-	}
-	exists := func(name string) bool {
-		var n int
-		require.NoError(t, pool.Pool().QueryRow(ctx, "SELECT count(*) FROM tx_items WHERE name = $1", name).Scan(&n))
-		return n == 1
-	}
+	return pool
+}
 
-	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error { return insert(ctx, "committed") }))
-	assert.True(t, exists("committed"))
+func insertItem(ctx context.Context, pool *kitpgx.Pool, name string) error {
+	_, err := pool.Querier(ctx).Exec(ctx, "INSERT INTO tx_items (name) VALUES ($1)", name)
+	return err
+}
+
+func itemExists(t *testing.T, pool *kitpgx.Pool, name string) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.Pool().QueryRow(t.Context(), "SELECT count(*) FROM tx_items WHERE name = $1", name).Scan(&n))
+	return n == 1
+}
+
+// TestInTx_CommitRollbackPanic drives Pool.InTx against PostgreSQL.
+func TestInTx_CommitRollbackPanic(t *testing.T) {
+	pool := txPool(t)
+	ctx := t.Context()
+
+	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error { return insertItem(ctx, pool, "committed") }))
+	assert.True(t, itemExists(t, pool, "committed"))
 
 	boom := errors.New("boom")
-	err = pool.InTx(ctx, func(ctx context.Context) error {
-		require.NoError(t, insert(ctx, "rolled-back"))
+	err := pool.InTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, insertItem(ctx, pool, "rolled-back"))
 		return boom
 	})
 	require.ErrorIs(t, err, boom)
-	assert.False(t, exists("rolled-back"))
+	assert.False(t, itemExists(t, pool, "rolled-back"))
 
 	assert.Panics(t, func() {
 		_ = pool.InTx(ctx, func(ctx context.Context) error {
-			require.NoError(t, insert(ctx, "panicked"))
+			require.NoError(t, insertItem(ctx, pool, "panicked"))
 			panic("kaboom")
 		})
 	})
-	assert.False(t, exists("panicked"))
+	assert.False(t, itemExists(t, pool, "panicked"))
+}
 
-	// A nested InTx joins the outer transaction: the outer rollback undoes it.
-	err = pool.InTx(ctx, func(ctx context.Context) error {
-		require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error { return insert(ctx, "joined") }))
-		assert.False(t, exists("joined"), "joined write must not be committed on its own")
+// TestInTx_NestedSavepoint shows a nested InTx: its writes commit with the
+// outer transaction, a failure undoes only its own, and a failed statement
+// in it leaves the outer transaction usable.
+func TestInTx_NestedSavepoint(t *testing.T) {
+	pool := txPool(t)
+	ctx := t.Context()
+	boom := errors.New("boom")
+
+	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, insertItem(ctx, pool, "outer"))
+		require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error { return insertItem(ctx, pool, "inner") }))
+		require.ErrorIs(t, pool.InTx(ctx, func(ctx context.Context) error {
+			require.NoError(t, insertItem(ctx, pool, "inner-failed"))
+			return boom
+		}), boom)
+		// A duplicate key aborts the savepoint only.
+		require.Error(t, pool.InTx(ctx, func(ctx context.Context) error { return insertItem(ctx, pool, "outer") }))
+		return insertItem(ctx, pool, "after")
+	}))
+	for name, want := range map[string]bool{"outer": true, "inner": true, "inner-failed": false, "after": true} {
+		assert.Equal(t, want, itemExists(t, pool, name), name)
+	}
+
+	// The outer rollback undoes a released savepoint.
+	require.ErrorIs(t, pool.InTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error { return insertItem(ctx, pool, "joined") }))
 		return boom
+	}), boom)
+	assert.False(t, itemExists(t, pool, "joined"))
+}
+
+// TestInTx_EndedTransaction refuses a ctx kept past its transaction.
+func TestInTx_EndedTransaction(t *testing.T) {
+	pool := txPool(t)
+	var kept context.Context
+	require.NoError(t, pool.InTx(t.Context(), func(ctx context.Context) error { kept = ctx; return nil }))
+	require.ErrorIs(t, insertItem(kept, pool, "late"), kitpgx.ErrTxDone)
+	require.ErrorIs(t, pool.InTx(kept, func(ctx context.Context) error { return insertItem(ctx, pool, "late") }), kitpgx.ErrTxDone)
+	assert.False(t, itemExists(t, pool, "late"))
+}
+
+// TestRefuseNestedAcquire fails a second connection taken inside a
+// transaction at once, and leaves acquires outside one alone.
+func TestRefuseNestedAcquire(t *testing.T) {
+	pool := txPool(t)
+	ctx := t.Context()
+
+	err := pool.InTx(ctx, func(ctx context.Context) error {
+		_, err := pool.Pool().Exec(ctx, "INSERT INTO tx_items (name) VALUES ('nested')")
+		return err
 	})
-	require.ErrorIs(t, err, boom)
-	assert.False(t, exists("joined"))
+	require.ErrorIs(t, err, kitpgx.ErrNestedAcquire)
+	assert.Contains(t, err.Error(), "TestRefuseNestedAcquire", "names the caller")
+	assert.False(t, itemExists(t, pool, "nested"))
+
+	require.NoError(t, pool.Notify(ctx, "tx_items", ""), "outside a transaction")
+	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
+		return pool.Notify(ctx, "tx_items", "")
+	}), "Notify runs in the transaction")
 }
