@@ -1022,11 +1022,11 @@ type resetterStore struct {
 // before touching the row). Under shutdown the relay's outcome calls run
 // on the cancelled run ctx, so the in-flight row stays "processing" and
 // must be reset by the shutdown path rather than silently completed.
-func (s *resetterStore) MarkPublished(ctx context.Context, id string, publishedAt time.Time) error {
+func (s *resetterStore) MarkPublished(ctx context.Context, ids []string, publishedAt time.Time) (map[string]error, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	return s.fakeStore.MarkPublished(ctx, id, publishedAt)
+	return s.fakeStore.MarkPublished(ctx, ids, publishedAt)
 }
 
 func (s *resetterStore) MarkFailed(ctx context.Context, id string, lastError string) error {

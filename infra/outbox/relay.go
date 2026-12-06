@@ -44,6 +44,9 @@ const (
 // table — atomic SELECT FOR UPDATE on the FetchPending path prevents
 // duplicate claims. A given Relay may not have Start called more than
 // once; the started flag enforces this.
+//
+// What it guarantees about delivery and order is in the package doc
+// (Delivery and ordering).
 type Relay struct {
 	store     RelayStore
 	publisher Publisher
@@ -66,6 +69,9 @@ type Relay struct {
 	started   bool
 	stopped   bool
 	pollCount int
+	// gaugeAt is when the pending gauge was last refreshed; a drain refreshes
+	// it at most once per poll interval rather than after every batch.
+	gaugeAt time.Time
 
 	// claimed tracks ids claimed by FetchPending that have not yet reached
 	// a terminal outcome (published / failed / attempts-incremented). On
@@ -77,12 +83,13 @@ type Relay struct {
 	claimed   map[string]struct{}
 }
 
-// resetTimeout bounds the best-effort ResetPending call issued on
-// shutdown. The run context is already cancelled at that point, so the
-// reset uses a fresh context derived from context.Background() with this
-// deadline — long enough for a single UPDATE round-trip, short enough
-// that a wedged database cannot block shutdown indefinitely.
-const resetTimeout = 5 * time.Second
+// shutdownWriteTimeout bounds the store writes the relay still owes when
+// its run context is cancelled: marking the entries a batch published
+// before shutdown, and the best-effort ResetPending of the rest. Both use a
+// fresh context with this deadline — long enough for a single UPDATE
+// round-trip, short enough that a wedged database cannot block shutdown
+// indefinitely.
+const shutdownWriteTimeout = 5 * time.Second
 
 // RelayOption configures a Relay.
 type RelayOption func(*Relay)
@@ -98,7 +105,8 @@ func WithPollInterval(d time.Duration) RelayOption {
 }
 
 // WithBatchSize sets the maximum number of entries fetched per poll.
-// Default: 100.
+// Default: 100. It also bounds what a crash re-publishes: the entries of
+// one batch that went out but were not yet marked published.
 func WithBatchSize(n int) RelayOption {
 	if n <= 0 {
 		panic("outbox: WithBatchSize requires n > 0")
@@ -198,9 +206,10 @@ func WithoutPublishTimeout() RelayOption {
 // FIFO-on-the-wire behaviour). Increase for high-throughput workloads
 // where Publisher latency dominates poll cycle time.
 //
-// Setting this above 1 means MarkPublished/MarkFailed run out of FIFO
-// order; downstream consumers that rely on strict ordering should keep
-// the default. Most messaging backends (AMQP, Kafka with single
+// Setting this above 1 means entries go out of FIFO order; downstream
+// consumers that rely on strict ordering should keep the default. The
+// batch's published entries are still marked with one call after the
+// batch. Most messaging backends (AMQP, Kafka with single
 // partition, NATS) preserve order in flight only for serial publish from
 // the same connection — concurrent publish doesn't, and the kit cannot
 // fix that at the relay layer.
@@ -298,7 +307,7 @@ func (r *Relay) Start(ctx context.Context) error {
 		// publishing so a restart does not strand them in "processing" until
 		// the stale sweep. The run ctx is already cancelled, so this uses a
 		// fresh short-deadline context internally. Runs before close(done) so
-		// Stop's wait covers the reset (bounded by resetTimeout).
+		// Stop's wait covers the reset (bounded by shutdownWriteTimeout).
 		r.resetClaimedOnShutdown()
 		close(done)
 	}()
@@ -314,7 +323,7 @@ func (r *Relay) Start(ctx context.Context) error {
 	)
 
 	// Initial poll immediately on start.
-	r.poll(runCtx)
+	r.pollAndDrain(runCtx)
 	r.cleanup(runCtx)
 
 	ticker := time.NewTicker(r.pollInterval)
@@ -329,9 +338,9 @@ func (r *Relay) Start(ctx context.Context) error {
 			r.logger.Info("outbox relay stopping")
 			return nil
 		case <-ticker.C:
-			r.poll(runCtx)
+			r.pollAndDrain(runCtx)
 		case <-r.wake:
-			r.poll(runCtx)
+			r.pollAndDrain(runCtx)
 		case <-cleanupTicker.C:
 			r.cleanup(runCtx)
 		}
@@ -445,7 +454,7 @@ func (r *Relay) resetClaimedOnShutdown() {
 	if len(ids) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), resetTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownWriteTimeout)
 	defer cancel()
 	if err := resetter.ResetPending(ctx, ids); err != nil {
 		r.logger.Warn("outbox relay: reset claimed-on-shutdown failed — rows wait for stale recovery",
@@ -460,10 +469,25 @@ func (r *Relay) resetClaimedOnShutdown() {
 		"count", len(ids))
 }
 
-// poll fetches pending entries and publishes them.
-func (r *Relay) poll(ctx context.Context) {
+// pollAndDrain polls once and, when that poll claimed a full batch and
+// published from it, schedules the next poll at once through the wake
+// channel: a backlog drains as fast as the publisher and the store allow
+// instead of one batch per poll interval. Going through the loop's select
+// rather than looping here lets shutdown and cleanup take their turn
+// between batches. A partial batch, or a full one of which nothing was
+// published (the publisher is down), waits for the tick or a wake.
+func (r *Relay) pollAndDrain(ctx context.Context) {
+	if r.poll(ctx) {
+		r.Wake()
+	}
+}
+
+// poll claims one batch, publishes it and marks what was published. It
+// reports whether the batch was full and at least one entry of it was
+// published, so the caller polls again without waiting.
+func (r *Relay) poll(ctx context.Context) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 
 	// Periodically recover entries stuck in "processing" from crashed relays.
@@ -475,11 +499,11 @@ func (r *Relay) poll(ctx context.Context) {
 	entries, err := r.store.FetchPending(ctx, r.batchSize)
 	if err != nil {
 		r.logger.Error("outbox relay: fetch pending failed", redact.Error(err))
-		return
+		return false
 	}
 
 	if len(entries) == 0 {
-		return
+		return false
 	}
 
 	// Remember the claimed batch so a mid-batch shutdown can reset whatever
@@ -488,44 +512,62 @@ func (r *Relay) poll(ctx context.Context) {
 	r.trackClaimed(entries)
 
 	// FetchPending claims the whole batch to "processing" at T0. Every claimed
-	// row — including those still queued behind a slow publish — must be
-	// heartbeated for the lifetime of the batch, or another replica's
-	// ResetStaleProcessing can reclaim a queued row mid-batch and both relays
-	// publish it. A per-entry heartbeat only protects the row currently being
-	// published, so heartbeat the whole batch here and mark each id done as it
+	// row — including those still queued behind a slow publish, and those
+	// published but not yet marked — must be heartbeated for the lifetime of
+	// the batch, or another replica's ResetStaleProcessing can reclaim it
+	// mid-batch and both relays publish it. Each id is marked done as it
 	// reaches a terminal outcome.
 	heartbeat := r.startBatchHeartbeat(ctx, entries)
 	defer heartbeat.stop()
 
+	var published []string
 	if r.maxConcurrentPublish <= 1 {
-		if !r.publishInOrder(ctx, entries, heartbeat) {
-			return
-		}
+		published = r.publishInOrder(ctx, entries, heartbeat)
 	} else {
-		r.publishConcurrently(ctx, entries, heartbeat)
+		published = r.publishConcurrently(ctx, entries, heartbeat)
 	}
-	r.updatePendingGauge(ctx)
+	r.markPublished(ctx, published, heartbeat)
+	if ctx.Err() != nil {
+		return false
+	}
+
+	// While a backlog drains, refresh the pending gauge once per poll
+	// interval rather than after every batch: its count(*) would otherwise
+	// cost a scan of the backlog per batch.
+	full := len(entries) == r.batchSize && len(published) > 0
+	if !full || time.Since(r.gaugeAt) >= r.pollInterval {
+		r.updatePendingGauge(ctx)
+	}
+	return full
 }
 
-// publishInOrder is the serial fast path: it preserves FIFO ordering across
-// the batch and reports false when ctx ended before the batch did.
-func (r *Relay) publishInOrder(ctx context.Context, entries []Entry, heartbeat *batchHeartbeat) bool {
+// publishInOrder is the serial path: it publishes the batch in FIFO order
+// and returns the ids it published, in that order. It stops early when ctx
+// ends; the ids published until then are still returned so they are marked.
+func (r *Relay) publishInOrder(ctx context.Context, entries []Entry, heartbeat *batchHeartbeat) []string {
+	published := make([]string, 0, len(entries))
 	for i := range entries {
 		if ctx.Err() != nil {
-			return false
+			break
 		}
-		r.publishEntry(ctx, entries[i], heartbeat)
+		if r.publishEntry(ctx, entries[i], heartbeat) {
+			published = append(published, entries[i].ID.String())
+		}
 	}
-	return true
+	return published
 }
 
 // publishConcurrently publishes the batch through a worker pool bounded by
-// maxConcurrentPublish. Order across in-flight publishes is no longer
-// preserved; callers that need strict ordering must keep the default
-// concurrency=1.
-func (r *Relay) publishConcurrently(ctx context.Context, entries []Entry, heartbeat *batchHeartbeat) {
+// maxConcurrentPublish and returns the ids it published. Order across
+// in-flight publishes is no longer preserved; callers that need strict
+// ordering must keep the default concurrency=1.
+func (r *Relay) publishConcurrently(ctx context.Context, entries []Entry, heartbeat *batchHeartbeat) []string {
 	sem := make(chan struct{}, r.maxConcurrentPublish)
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		published = make([]string, 0, len(entries))
+	)
 	for i := range entries {
 		if ctx.Err() != nil {
 			break
@@ -544,19 +586,23 @@ func (r *Relay) publishConcurrently(ctx context.Context, entries []Entry, heartb
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			r.publishEntry(ctx, entry, heartbeat)
+			if r.publishEntry(ctx, entry, heartbeat) {
+				mu.Lock()
+				published = append(published, entry.ID.String())
+				mu.Unlock()
+			}
 		})
 	}
 	wg.Wait()
+	return published
 }
 
-// publishEntry attempts to publish a single entry via the Publisher. The
-// batch heartbeat keeps the claim alive; once the entry reaches a terminal
-// outcome it is removed from the heartbeat set so a completed row is not
-// resurrected by a later heartbeat tick.
-func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchHeartbeat) {
-	defer heartbeat.done(entry.ID.String())
-
+// publishEntry publishes a single entry via the Publisher and reports
+// whether it went out. A failure is recorded at once (a retry or failed),
+// which ends the entry's part in the batch; a success is left for
+// markPublished, which marks the batch's published entries together, so the
+// entry stays claimed and heartbeated until then.
+func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchHeartbeat) bool {
 	publishCtx := ctx
 	if r.publishTimeout > 0 {
 		var cancel context.CancelFunc
@@ -570,40 +616,63 @@ func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchH
 
 	if err != nil {
 		r.handlePublishError(ctx, entry, err)
+		heartbeat.done(entry.ID.String())
+		return false
+	}
+	r.recordLatency(elapsed)
+	return true
+}
+
+// markPublished marks the batch's published entries in one store call, so
+// a batch costs one round trip rather than one per entry. It also runs when
+// shutdown ended the batch early: those entries went out, and marking them
+// keeps the shutdown reset from returning them to pending to be published a
+// second time. On a cancelled ctx it uses a fresh one bounded by
+// shutdownWriteTimeout.
+func (r *Relay) markPublished(ctx context.Context, ids []string, heartbeat *batchHeartbeat) {
+	if len(ids) == 0 {
+		return
+	}
+	defer func() {
+		for _, id := range ids {
+			heartbeat.done(id)
+		}
+	}()
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), shutdownWriteTimeout)
+		defer cancel()
+	}
+
+	lost, err := r.store.MarkPublished(ctx, ids, time.Now().UTC())
+	if err != nil {
+		// Transient store error: the rows likely stay in "processing" still
+		// owned by us, so keep them tracked for the shutdown reset. They are
+		// published again after the reset or the stale recovery: at least
+		// once.
+		r.logger.Error("outbox relay: mark published failed",
+			"count", len(ids),
+			redact.Error(err))
 		return
 	}
 
-	r.recordLatency(elapsed)
-
-	now := time.Now().UTC()
-	if markErr := r.store.MarkPublished(ctx, entry.ID.String(), now); markErr != nil {
-		// ErrStaleState means a concurrent stale-recovery reset the row to
-		// pending while the publish was in flight. The message has been sent
-		// downstream once already; the next poll will pick the same row up
-		// and publish it again. Log loudly so operators can tune
-		// stale_duration / publish_timeout.
-		if errors.Is(markErr, ErrStaleState) || errors.Is(markErr, ErrNotFound) {
-			// The row is no longer owned by this relay's claim, so it must
-			// not be reset on shutdown — drop it from the claimed set.
-			r.untrackClaimed(entry.ID.String())
+	for _, id := range ids {
+		// Published or lost, the row is no longer this relay's to reset.
+		r.untrackClaimed(id)
+		if markErr := lost[id]; markErr != nil {
+			// ErrStaleState means a concurrent stale-recovery reset the row
+			// to pending while the publish was in flight. The message has
+			// been sent downstream once already; the next poll will pick the
+			// same row up and publish it again. Log loudly so operators can
+			// tune stale_duration / publish_timeout.
 			r.logger.Error("outbox relay: mark published lost row — likely concurrent stale recovery, possible duplicate publish",
 				redact.Error(markErr))
-			return
+			continue
 		}
-		// Transient store error: the row likely stays in "processing" still
-		// owned by us, so keep it tracked for shutdown reset.
-		r.logger.Error("outbox relay: mark published failed",
-			redact.Error(markErr))
-		return
+		r.recordPublished()
 	}
-
-	// Terminal success: the row is now "published" and no longer claimed.
-	r.untrackClaimed(entry.ID.String())
-	r.recordPublished()
-
-	r.logger.Debug("outbox relay: published entry",
-		"attempts", entry.Attempts,
-	)
+	r.logger.Debug("outbox relay: published batch",
+		"count", len(ids)-len(lost))
 }
 
 func (r *Relay) callPublisher(ctx context.Context, entry Entry) (err error) {
@@ -843,6 +912,7 @@ func (r *Relay) updatePendingGauge(ctx context.Context) {
 	if r.metrics == nil {
 		return
 	}
+	r.gaugeAt = time.Now()
 
 	count, err := r.store.CountPending(ctx)
 	if err != nil {

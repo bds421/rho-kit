@@ -103,7 +103,9 @@ func TestFetchPending_ClaimRoutesNative(t *testing.T) {
 	}
 	require.Equal(t, map[uuid.UUID]bool{c.ID: true, d.ID: true}, ids)
 	require.Equal(t, before, snapshot(), "excluded whole rows, including tokens/attempts/timestamps, must remain identical")
-	require.NoError(t, selected.MarkPublished(ctx, a.ID.String(), time.Now()))
+	lost, err := selected.MarkPublished(ctx, []string{a.ID.String()}, time.Now())
+	require.NoError(t, err)
+	require.Empty(t, lost)
 
 	// Omitting the option retains legacy claim-all behavior.
 	legacy, err := writer.FetchPending(ctx, 1)
@@ -281,7 +283,9 @@ WHERE id=$1 AND status='processing' AND claim_token=$2`, cancelEntry.ID, *token)
 	heartbeats, err := oldOwner.Heartbeat(ctx, []string{cancelEntry.ID.String()})
 	require.NoError(t, err)
 	require.Zero(t, heartbeats)
-	require.ErrorIs(t, oldOwner.MarkPublished(ctx, cancelEntry.ID.String(), time.Now()), outbox.ErrStaleState)
+	lost, err = oldOwner.MarkPublished(ctx, []string{cancelEntry.ID.String()}, time.Now())
+	require.NoError(t, err)
+	require.ErrorIs(t, lost[cancelEntry.ID.String()], outbox.ErrStaleState)
 	require.NoError(t, replacement.MarkFailed(ctx, cancelEntry.ID.String(), "test failure"))
 	count, err := selected.CountPending(ctx)
 	require.NoError(t, err)

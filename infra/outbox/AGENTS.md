@@ -18,6 +18,7 @@
 - `outbox.MessagingPublisher` (wave 156) — bridge that adapts any `messaging.Publisher` to `outbox.Publisher`. Drop-in for AMQP / Kafka / NATS / Redis backends.
 - `outbox.Multiplex` (wave 149) — dispatcher with prefix-based routing to multiple publishers.
 - `Relay.Wake()` — nonblocking coalescing scheduling hint after transaction commit or committed database notification; durable periodic polls remain the fallback. It does not publish or acknowledge work in the caller.
+- `Outcomer.MarkPublished(ctx, ids, at)` — marks a batch published in one call and returns the rows it could not mark (`ErrStaleState` / `ErrNotFound`) per id. The relay calls it once per batch; a full batch polls again at once.
 
 ## Common mistakes
 

@@ -56,7 +56,7 @@ func TestStore_NilReceiverReturnsError(t *testing.T) {
 	_, err = s.Heartbeat(ctx, []string{"x"})
 	assert.Error(t, err)
 
-	err = s.MarkPublished(ctx, "x", time.Now())
+	_, err = s.MarkPublished(ctx, []string{"x"}, time.Now())
 	assert.Error(t, err)
 
 	err = s.MarkFailed(ctx, "x", "boom")

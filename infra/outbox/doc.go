@@ -30,6 +30,44 @@
 // "processing" entries are automatically recovered back to "pending" after
 // a configurable timeout (default 5 minutes).
 //
+// # Delivery and ordering
+//
+// A [Relay] polls once per poll interval or [Relay.Wake]. A poll claims one
+// batch, publishes it, then marks the entries that went out published with
+// one [Outcomer.MarkPublished] call. When the batch was full and at least
+// one of its entries went out, the relay polls again at once, so a backlog
+// drains as fast as the publisher and the store allow; a partial batch, or
+// a full one of which nothing went out, waits for the next tick or wake.
+// Shutdown and cleanup take their turn between batches.
+//
+// The guarantees, with the default serial publish:
+//
+//   - At least once. An entry is marked published only after its publish
+//     returned nil. Published but not yet marked entries stay claimed and
+//     heartbeated until the batch's mark; if the process dies before it,
+//     stale recovery returns them to pending and they are published again.
+//     That window holds at most one batch (WithBatchSize, default 100) and
+//     lasts as long as the batch takes to publish. A failed mark statement
+//     leaves the same entries to the same recovery. On shutdown the relay
+//     stops before the next entry, marks what went out with a fresh
+//     context, and returns the rest of the batch to pending
+//     ([PendingResetter]), so a deploy publishes nothing twice.
+//   - First attempts in FIFO order. One relay publishes the entries in
+//     creation order, one at a time, batch after batch.
+//   - A failed publish does not hold back its successors. The failed entry
+//     is recorded at once (retry with backoff, or failed after maxAttempts),
+//     is never marked published, and the relay goes on with the next entry;
+//     a retry is published when it is due, after the entries that followed
+//     it. Consumers that need order across a retry must order by their own
+//     key (for example a sequence in the payload) or treat a message as a
+//     hint to re-read.
+//   - Per-row fencing. MarkPublished guards every row on its claim; a row
+//     a stale recovery took back is reported per row ([ErrStaleState]),
+//     left as it is, and published again by its new owner.
+//
+// There is no order across relay replicas or with WithMaxConcurrentPublishes
+// above 1: each publishes its own claims in parallel with the others.
+//
 // # Dead-letter
 //
 // After maxAttempts (default 10), an entry's status is set to "failed".

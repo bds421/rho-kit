@@ -310,25 +310,95 @@ WHERE o.id = t.id
 	return ct.RowsAffected(), nil
 }
 
-// MarkPublished transitions a claimed entry to the terminal published
-// state. The (status='processing' AND claim_token=$tok) guard turns into
-// [outbox.ErrStaleState] when a concurrent ResetStaleProcessing has
-// already pulled the row back to pending (or another relay re-claimed it,
-// minting a new token) — the caller (relay) must not record a successful
-// publish in that case because the same row may be owned by another
-// worker. The claim_token positional ($3) is appended by transition.
-func (s *Store) MarkPublished(ctx context.Context, id string, publishedAt time.Time) error {
-	return s.transition(ctx, id, transitionParams{
-		sql: `
-UPDATE outbox_entries
-SET status = 'published',
-    updated_at = NOW(),
-    published_at = $2,
-    last_error = NULL
-WHERE id = $1 AND status = 'processing' AND claim_token = $3`,
-		args: []any{publishedAt.UTC()},
-	})
+// MarkPublished transitions the listed claimed entries to the terminal
+// published state in one statement, so the relay pays one round trip per
+// batch. Each row is fenced on its own (status='processing' AND
+// claim_token = the token this process minted when it claimed the row): a
+// row a concurrent ResetStaleProcessing pulled back to pending, or another
+// relay re-claimed with a new token, is left as it is and reported in lost
+// as [outbox.ErrStaleState] with its current status; an id with no row is
+// reported as [outbox.ErrNotFound]. The caller must not record a
+// successful publish for a lost row because another worker may own it.
+// Every listed id leaves the token map: marked, it is terminal; lost, it is
+// no longer ours. On an error of the statement the tokens stay, so the
+// shutdown reset can still return the rows.
+//
+// The statement updates the fenced rows and, from the snapshot it started
+// with, reads the status of the ids it did not update, so telling not-found
+// from stale needs no second query.
+func (s *Store) MarkPublished(ctx context.Context, ids []string, publishedAt time.Time) (map[string]error, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("outbox/postgres: store not initialized")
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	tokens := make([]string, len(ids))
+	for i, id := range ids {
+		token, ok := s.claimToken(id)
+		if !ok {
+			// uuid.Nil matches no gen_random_uuid() token, so a row this
+			// process never claimed is reported, never marked.
+			token = uuid.Nil.String()
+		}
+		tokens[i] = token
+	}
+	rows, err := s.pool.Query(ctx, s.sql(markPublishedQuery), ids, tokens, publishedAt.UTC())
+	if err != nil {
+		return nil, redact.WrapError("outbox/postgres: mark published", err)
+	}
+	defer rows.Close()
+	var lost map[string]error
+	for rows.Next() {
+		var (
+			id     uuid.UUID
+			status *string
+		)
+		if err := rows.Scan(&id, &status); err != nil {
+			return nil, redact.WrapError("outbox/postgres: mark published scan", err)
+		}
+		if lost == nil {
+			lost = make(map[string]error)
+		}
+		if status == nil {
+			lost[id.String()] = outbox.ErrNotFound
+		} else {
+			lost[id.String()] = fmt.Errorf("%w: row in status %q", outbox.ErrStaleState, *status)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, redact.WrapError("outbox/postgres: mark published", err)
+	}
+	for _, id := range ids {
+		s.forgetClaim(id)
+	}
+	return lost, nil
 }
+
+// markPublishedQuery marks the ($1 id, $2 claim_token) pairs published at
+// $3 and returns the ids it did not mark with their status, NULL when the
+// row does not exist. The outer SELECT sees the snapshot from before the
+// UPDATE, so for an unmarked row it reads the status that kept it unmarked.
+const markPublishedQuery = `
+WITH claims AS (
+    SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS t(id, token)
+),
+marked AS (
+    UPDATE outbox_entries AS o
+    SET status = 'published',
+        updated_at = NOW(),
+        published_at = $3,
+        last_error = NULL
+    FROM claims
+    WHERE o.id = claims.id
+      AND o.status = 'processing'
+      AND o.claim_token = claims.token
+    RETURNING o.id
+)
+SELECT claims.id, o.status
+FROM claims
+LEFT JOIN outbox_entries AS o ON o.id = claims.id
+WHERE NOT EXISTS (SELECT 1 FROM marked WHERE marked.id = claims.id)`
 
 // MarkFailed transitions a claimed entry to the terminal failed state
 // (max-attempts exhausted). The (status='processing' AND claim_token)

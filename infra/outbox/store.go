@@ -37,12 +37,20 @@ type Claimer interface {
 // entry. The three methods are mutually exclusive — every claimed
 // entry transitions to exactly one terminal status per attempt.
 type Outcomer interface {
-	// MarkPublished sets the entry status to published with the given timestamp.
-	// Implementations MUST return [ErrNotFound] when no row matches id and
-	// [ErrStaleState] when the row exists but is not in the expected
-	// "processing" state — typically because a concurrent stale-recovery
-	// reset the row to pending while the publish was in flight.
-	MarkPublished(ctx context.Context, id string, publishedAt time.Time) error
+	// MarkPublished sets the listed entries to published with the given
+	// timestamp, all at once: the relay calls it once per batch with the
+	// entries whose publish succeeded, so a batch costs one round trip
+	// rather than one per entry. Each row is guarded on its own: a row the
+	// caller no longer owns stays as it is and the others are marked.
+	//
+	// lost holds, keyed by id, only the rows that were not marked:
+	// [ErrNotFound] when no row matches the id and [ErrStaleState] when the
+	// row exists but is not in the expected "processing" state, typically
+	// because a concurrent stale-recovery reset the row to pending while the
+	// publish was in flight. err reports a failure of the whole call (the
+	// database could not be reached); the relay then assumes no row was
+	// marked. An empty ids marks nothing and returns nil, nil.
+	MarkPublished(ctx context.Context, ids []string, publishedAt time.Time) (lost map[string]error, err error)
 
 	// MarkFailed sets the entry status to failed with the last error message.
 	// Implementations MUST return [ErrNotFound] when no row matches id and

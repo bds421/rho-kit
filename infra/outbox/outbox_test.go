@@ -44,6 +44,8 @@ type fakeStore struct {
 	heartbeatErr         error
 
 	heartbeatCalls atomic.Int64
+	// markPublishedCalls holds the ids of every MarkPublished call.
+	markPublishedCalls [][]string
 }
 
 func (s *fakeStore) Insert(_ context.Context, entry outbox.Entry) error {
@@ -82,12 +84,28 @@ func (s *fakeStore) FetchPending(_ context.Context, limit int) ([]outbox.Entry, 
 	return result, nil
 }
 
-func (s *fakeStore) MarkPublished(_ context.Context, id string, publishedAt time.Time) error {
+func (s *fakeStore) MarkPublished(_ context.Context, ids []string, publishedAt time.Time) (map[string]error, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.markPublishedErr != nil {
-		return s.markPublishedErr
+		return nil, s.markPublishedErr
 	}
+	s.markPublishedCalls = append(s.markPublishedCalls, append([]string(nil), ids...))
+	var lost map[string]error
+	for _, id := range ids {
+		if err := s.markOnePublished(id, publishedAt); err != nil {
+			if lost == nil {
+				lost = make(map[string]error)
+			}
+			lost[id] = err
+		}
+	}
+	return lost, nil
+}
+
+// markOnePublished marks one row published under the caller's lock, with
+// the per-row guard of the production store.
+func (s *fakeStore) markOnePublished(id string, publishedAt time.Time) error {
 	for i := range s.entries {
 		if s.entries[i].ID.String() == id {
 			if s.entries[i].Status != outbox.StatusProcessing {
@@ -101,6 +119,13 @@ func (s *fakeStore) MarkPublished(_ context.Context, id string, publishedAt time
 		}
 	}
 	return outbox.ErrNotFound
+}
+
+// markCalls returns the ids of every MarkPublished call, one slice per call.
+func (s *fakeStore) markCalls() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]string(nil), s.markPublishedCalls...)
 }
 
 func (s *fakeStore) MarkFailed(_ context.Context, id string, lastError string) error {
@@ -732,4 +757,11 @@ func TestEntry_HeadersMapErrorsDoNotReflectEntryID(t *testing.T) {
 	_, err := entry.HeadersMap()
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), entryID.String())
+}
+
+// snapshot returns a copy of every entry in insertion order.
+func (s *fakeStore) snapshot() []outbox.Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]outbox.Entry(nil), s.entries...)
 }

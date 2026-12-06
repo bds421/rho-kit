@@ -430,45 +430,52 @@ func TestFetchPending_PreservesFIFOByCreatedAt(t *testing.T) {
 	assert.Equal(t, wantOrder, gotOrder, "FetchPending must return entries oldest-first by created_at")
 }
 
-// TestMarkPublished_StaleStateAfterReset: if ResetStaleProcessing
-// pulls a row back to pending while a publish is in flight, the
-// follow-up MarkPublished must surface ErrStaleState so the relay
-// drops the attempt rather than recording a successful publish on a
-// re-claimed row.
-func TestMarkPublished_StaleStateAfterReset(t *testing.T) {
+// TestMarkPublished_FencesEachRowOfABatch: the relay marks a batch in one
+// call. If ResetStaleProcessing pulls one row back to pending while the
+// publish is in flight, that row must come back as ErrStaleState and stay
+// pending, so the relay drops the attempt rather than recording a successful
+// publish on a re-claimed row; an id without a row comes back as
+// ErrNotFound (operator-visible drift, a manual DELETE?); the other rows of
+// the batch are marked published.
+func TestMarkPublished_FencesEachRowOfABatch(t *testing.T) {
 	dsn := startPostgres(t)
 	pool := openAndMigrate(t, dsn)
 	store := outboxpg.New(pool)
 
 	ctx := context.Background()
-	require.NoError(t, store.Insert(ctx, mustEntry()))
+	for range 3 {
+		require.NoError(t, store.Insert(ctx, mustEntry()))
+	}
 	claimed, err := store.FetchPending(ctx, 10)
 	require.NoError(t, err)
-	require.Len(t, claimed, 1)
-	id := claimed[0].ID.String()
+	require.Len(t, claimed, 3)
+	first, stale, last := claimed[0].ID.String(), claimed[1].ID.String(), claimed[2].ID.String()
+	missing := uuid.NewString()
 
-	// Simulate a stale recovery while the publish is "in flight" by
-	// hand-resetting the row.
-	_, err = pool.Exec(ctx, `UPDATE outbox_entries SET status = 'pending', updated_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, id)
+	// Simulate a stale recovery of the middle row while the publish is
+	// "in flight" by hand-resetting it.
+	_, err = pool.Exec(ctx, `UPDATE outbox_entries SET status = 'pending', claim_token = NULL, updated_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, stale)
 	require.NoError(t, err)
 
-	err = store.MarkPublished(ctx, id, time.Now())
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, outbox.ErrStaleState), "want ErrStaleState, got %v", err)
-}
+	lost, err := store.MarkPublished(ctx, []string{first, stale, missing, last}, time.Now())
+	require.NoError(t, err)
+	require.Len(t, lost, 2)
+	assert.ErrorIs(t, lost[stale], outbox.ErrStaleState)
+	assert.ErrorIs(t, lost[missing], outbox.ErrNotFound)
 
-// TestMarkPublished_NotFoundOnMissingID: distinguishing ErrNotFound
-// vs ErrStaleState lets the relay log differently — a missing row
-// is operator-visible drift (manual DELETE?); a stale state is a
-// race that the relay can simply skip.
-func TestMarkPublished_NotFoundOnMissingID(t *testing.T) {
-	dsn := startPostgres(t)
-	pool := openAndMigrate(t, dsn)
-	store := outboxpg.New(pool)
+	status := func(id string) string {
+		var s string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM outbox_entries WHERE id = $1`, id).Scan(&s))
+		return s
+	}
+	assert.Equal(t, "published", status(first))
+	assert.Equal(t, "pending", status(stale))
+	assert.Equal(t, "published", status(last))
 
-	err := store.MarkPublished(context.Background(), uuid.NewString(), time.Now())
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, outbox.ErrNotFound), "want ErrNotFound, got %v", err)
+	// A second mark of the same rows finds none of them in processing.
+	lost, err = store.MarkPublished(ctx, []string{first}, time.Now())
+	require.NoError(t, err)
+	assert.ErrorIs(t, lost[first], outbox.ErrStaleState)
 }
 
 // TestIncrementAttempts_BumpsAndSchedulesRetry: a transient failure

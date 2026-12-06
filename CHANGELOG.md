@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.77.0 — 2026-12-06
+
+### infra/outbox, infra/outbox/postgres
+
+- **fix: the relay drains a backlog without waiting for its next tick.**
+  A poll that claimed a full batch and published from it polls again at
+  once, through the wake channel, so shutdown and cleanup still take
+  their turn between batches. Before, a relay without wakes delivered at
+  most `batchSize / pollInterval` entries a second (100 with the
+  defaults), however many waited. A full batch of which nothing went
+  out (the publisher is down) still waits for the tick. While a backlog
+  drains, the pending gauge is refreshed once per poll interval, not
+  after every batch.
+- **fix: the relay marks a batch published with one statement.**
+  `Outcomer.MarkPublished(ctx, ids []string, publishedAt)` replaces the
+  per-entry call and returns `lost map[string]error`, the rows it could
+  not mark (`ErrStaleState`, `ErrNotFound`) per id, beside an error for
+  the whole call. The relay publishes a batch, then marks what went out;
+  before, every entry cost a round trip to the database between two
+  publishes. The postgres store does it in one `UPDATE … FROM unnest`,
+  each row still fenced by its claim token, and tells not-found from
+  stale in the same statement. A store implementing `Outcomer` changes
+  its `MarkPublished` to the new signature.
+- **fix: shutdown marks what a batch already published.** The relay
+  stops before the next entry and marks the entries that went out with a
+  fresh context, so the shutdown reset no longer returns them to pending
+  to be published a second time.
+- The package doc states the delivery and ordering guarantees: at least
+  once, with at most one batch re-published after a crash; first
+  attempts in FIFO order per relay; a retry goes out when due, after the
+  entries that followed it.
+
 ## v2.76.0 — 2026-12-05
 
 ### realtime/centrifuge
