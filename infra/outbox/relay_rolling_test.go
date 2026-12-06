@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bds421/rho-kit/core/v2/id"
 
 	"github.com/bds421/rho-kit/infra/v2/outbox"
 )
@@ -241,5 +244,212 @@ func TestRelay_PublishKeyFailedMarkStopsClaims(t *testing.T) {
 		published, _ := pub.snapshot()
 		assert.NotEmpty(t, published)
 		assert.LessOrEqual(t, len(published), 8, "at most the claims made before the first mark failed")
+	})
+}
+
+// claimHookStore runs onClaim before its second claim, so a test can let a
+// run end or fail while the relay is inside FetchPending, after it took the
+// runs' reports for this step.
+type claimHookStore struct {
+	*resetterStore
+	claims  int
+	onClaim func()
+}
+
+func (s *claimHookStore) FetchPending(ctx context.Context, limit int) ([]outbox.Entry, error) {
+	s.claims++
+	if s.claims == 2 && s.onClaim != nil {
+		s.onClaim()
+	}
+	return s.resetterStore.FetchPending(ctx, limit)
+}
+
+// releasePublisher holds a-0's first attempt until release closes and then
+// fails it when fail is set; with holdB, b-0 blocks until the relay stops.
+type releasePublisher struct {
+	scriptedPublisher
+	release chan struct{}
+	fail    atomic.Bool
+	holdB   bool
+}
+
+func (p *releasePublisher) Publish(ctx context.Context, entry outbox.Entry) error {
+	switch entry.MessageID {
+	case "a-0":
+		<-p.release
+		if p.fail.Load() {
+			return errors.New("broker refused")
+		}
+	case "b-0":
+		if p.holdB {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
+	return p.scriptedPublisher.Publish(ctx, entry)
+}
+
+// insertKeyed adds one pending entry of key with message id msgID and
+// returns its entry id.
+func insertKeyed(t *testing.T, store *resetterStore, key, msgID string) string {
+	t.Helper()
+	e := outbox.Entry{
+		ID: uuid.UUID(id.NewBytes()), Topic: "t", RoutingKey: key, MessageID: msgID,
+		MessageType: "test.event", Payload: []byte(`{}`), Status: outbox.StatusPending,
+		CreatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, store.Insert(t.Context(), e))
+	return e.ID.String()
+}
+
+// raceAtClaim starts a relay on a-0 and b-0 (b-0 blocks), adds a-1 and
+// wakes the relay. Its claim of a-1 runs while a-0's run ends, by a failed
+// a-0 when fail is set, without having reported yet.
+func raceAtClaim(t *testing.T, fail bool) (*outbox.Relay, *resetterStore, *releasePublisher, map[string]string) {
+	t.Helper()
+	inner := &resetterStore{}
+	ids := seedKeyed(t, inner, "a", "b")
+	pub := &releasePublisher{release: make(chan struct{}), holdB: true}
+	pub.fail.Store(fail)
+	store := &claimHookStore{resetterStore: inner, onClaim: func() {
+		close(pub.release)
+		synctest.Wait() // a-0's run ends and reports; the relay is in this claim
+	}}
+	relay := outbox.NewRelay(store, pub, quietLogger(),
+		outbox.WithPollInterval(time.Hour),
+		outbox.WithBatchSize(4),
+		outbox.WithMaxConcurrentPublishes(2),
+		outbox.WithPublishKey(byRoutingKey),
+	)
+	stop := startRelay(t, relay)
+	t.Cleanup(stop)
+	time.Sleep(time.Millisecond) // fake time: a-0 and b-0 are in flight
+	ids["a-1"] = insertKeyed(t, inner, "a", "a-1")
+	relay.Wake()
+	time.Sleep(time.Second) // fake time: the claim, its runs and marks
+	return relay, inner, pub, ids
+}
+
+// TestRelay_PublishKeyEntryJoinsAnEndingRun: an entry claimed while its
+// key's run has ended but not reported starts a run of its own instead of
+// joining the ended one, where it would never go out.
+func TestRelay_PublishKeyEntryJoinsAnEndingRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, store, pub, ids := raceAtClaim(t, false)
+		published, _ := pub.snapshot()
+		assert.Equal(t, []string{"a-0", "a-1"}, published)
+		e, _ := store.findByID(uuid.MustParse(ids["a-1"]))
+		assert.Equal(t, outbox.StatusPublished, e.Status)
+	})
+}
+
+// TestRelay_PublishKeyEntryClaimedWhileItsRunFailed: an entry claimed while
+// its key's run has failed but not reported is held back until the failed
+// entry's retry, and goes out after it.
+func TestRelay_PublishKeyEntryClaimedWhileItsRunFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		relay, store, pub, ids := raceAtClaim(t, true)
+		published, _ := pub.snapshot()
+		assert.Empty(t, published)
+		failed, _ := store.findByID(uuid.MustParse(ids["a-0"]))
+		held, _ := store.findByID(uuid.MustParse(ids["a-1"]))
+		require.NotNil(t, failed.NextRetryAt)
+		require.NotNil(t, held.NextRetryAt, "a-1 waits for a-0's retry")
+		assert.True(t, held.NextRetryAt.Equal(*failed.NextRetryAt))
+
+		pub.fail.Store(false)
+		time.Sleep(time.Until(*failed.NextRetryAt) + time.Millisecond) // fake time
+		relay.Wake()
+		time.Sleep(time.Second) // fake time
+		published, _ = pub.snapshot()
+		assert.Equal(t, []string{"a-0", "a-1"}, published)
+	})
+}
+
+// markHookStore runs onMark inside its first MarkPublished, so a run can
+// end while the relay is in the tail of a step, after it took the runs'
+// reports for that step.
+type markHookStore struct {
+	*resetterStore
+	marks  int
+	onMark func()
+}
+
+func (s *markHookStore) MarkPublished(ctx context.Context, ids []string, publishedAt time.Time) (map[string]error, error) {
+	s.marks++
+	if s.marks == 1 && s.onMark != nil {
+		s.onMark()
+	}
+	return s.resetterStore.MarkPublished(ctx, ids, publishedAt)
+}
+
+// TestRelay_PublishKeyPermanentFailureKeepsTheRestFirst: a-0 fails for good
+// with a-1 queued behind it and a-2 still pending, and its run reports while
+// the relay marks b-0. The next step takes that report and claims again:
+// a-1 must be pending again first, so it goes out before a-2.
+func TestRelay_PublishKeyPermanentFailureKeepsTheRestFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &resetterStore{}
+		seedKeyed(t, inner, "b", "a", "a", "a")
+		pub := &releasePublisher{release: make(chan struct{})}
+		pub.fail.Store(true)
+		store := &markHookStore{resetterStore: inner, onMark: func() {
+			close(pub.release)
+			synctest.Wait() // a-0 fails for good and its run reports
+		}}
+		relay := outbox.NewRelay(store, pub, quietLogger(),
+			outbox.WithPollInterval(100*time.Millisecond),
+			outbox.WithBatchSize(3),
+			outbox.WithMaxConcurrentPublishes(2),
+			outbox.WithMaxAttempts(1),
+			outbox.WithPublishKey(byRoutingKey),
+		)
+		stop := startRelay(t, relay)
+		defer stop()
+
+		time.Sleep(time.Second) // fake time
+		published, _ := pub.snapshot()
+		assert.Equal(t, []string{"b-0", "a-1", "a-2"}, published)
+	})
+}
+
+// resetFailsOnce fails the first ResetPending, as a database blip would,
+// leaving the entries claimed for stale recovery.
+type resetFailsOnce struct {
+	*resetterStore
+	failed bool
+}
+
+func (s *resetFailsOnce) ResetPending(ctx context.Context, ids []string, notBefore time.Time) error {
+	if !s.failed {
+		s.failed = true
+		return errors.New("connection reset")
+	}
+	return s.resetterStore.ResetPending(ctx, ids, notBefore)
+}
+
+// TestRelay_PublishKeyPermanentFailureHoldsUntilTheRestIsBack: a-0 fails for
+// good and returning a-1 to pending fails, so a-1 comes back only through
+// stale recovery. The key's hold keeps the newer a-2 behind it meanwhile.
+func TestRelay_PublishKeyPermanentFailureHoldsUntilTheRestIsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &resetterStore{}
+		seedKeyed(t, inner, "a", "a", "a")
+		store := &resetFailsOnce{resetterStore: inner}
+		pub := &scriptedPublisher{fail: map[string]bool{"a-0": true}}
+		relay := outbox.NewRelay(store, pub, quietLogger(),
+			outbox.WithPollInterval(100*time.Millisecond),
+			outbox.WithStaleDuration(time.Second),
+			outbox.WithoutPublishTimeout(),
+			outbox.WithBatchSize(2),
+			outbox.WithMaxAttempts(1),
+			outbox.WithPublishKey(byRoutingKey),
+		)
+		stop := startRelay(t, relay)
+		defer stop()
+
+		time.Sleep(10 * time.Second) // fake time: past stale recovery
+		published, _ := pub.snapshot()
+		assert.Equal(t, []string{"a-1", "a-2"}, published)
 	})
 }

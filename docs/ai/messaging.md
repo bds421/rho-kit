@@ -442,8 +442,10 @@ First attempts go out in claim order per relay; a retry goes out when it is due,
 after the rows that followed it. `WithPublishKey` publishes by key with a
 rolling claim: a key's rows go out one after another, up to
 `WithMaxConcurrentPublishes` keys at once, and the relay claims more rows as
-soon as half its window (`WithBatchSize`) is done, so a slow key does not hold
-back the other keys. Rows of a key that is still being published join its run;
+soon as half its window (`WithBatchSize`) is done. With n above 1 a slow key
+takes one of the n slots and the other keys go on; with the default of 1 keys
+go one at a time and a slow key still delays the rest. Rows of a key that is
+still being published join its run, which keeps its slot meanwhile;
 a failed row holds back the rest of its key until its retry. That order holds
 within one running relay, across its claims and retries. The hold lives in the
 relay's memory: rows of a key claimed after a restart can overtake an earlier

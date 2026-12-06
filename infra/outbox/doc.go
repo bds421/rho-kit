@@ -75,10 +75,13 @@
 // [WithPublishKey] gives one relay an order per key, also with
 // WithMaxConcurrentPublishes, through a rolling claim instead of batches.
 // The relay keeps up to the batch size of entries claimed and not yet
-// marked, and claims more once half of them are done, so a slow key does
-// not hold back the others. A key has one run at a time: its entries go out
-// one after another in claim order, and an entry of a key still running
-// when it is claimed joins that run. Up to n runs publish at once. The
+// marked, and claims more once at most half of them are left. A key has one
+// run at a time: its entries go out one after another in claim order, and
+// an entry of a key still running when it is claimed joins that run, which
+// keeps its slot meanwhile (at most the window's worth). Up to n runs
+// publish at once: with n above 1 a slow key takes one slot and the other
+// keys go on; with the default of 1 the keys go one at a time, and a slow
+// key still delays the rest. The
 // entries that went out are marked together every 100 ms, every half batch
 // size, when nothing is left running and when a claim needs their room; a
 // failed mark stops further claims until the next tick. The at-least-once
@@ -89,7 +92,8 @@
 //
 // Unlike the serial path, a failed entry holds back the rest of its key
 // until its retry (the other keys go on); an entry that fails for good
-// holds back only the entries of its key claimed while it ran. The order
+// holds back the entries of its key claimed while it ran, which are due at
+// once and go out before newer entries of the key. The order
 // per key holds within one running relay, across its claims and retries.
 // The hold on entries not yet claimed lives in the relay's memory: entries
 // of a key claimed after a restart can overtake an earlier entry still

@@ -11,11 +11,16 @@
   it keeps up to `WithBatchSize` entries claimed and not yet marked, and
   claims more as soon as at most half of them are left. A key has one run
   at a time; an entry of a key still running when it is claimed joins
-  that run, so the order per key holds as before. Up to
-  `WithMaxConcurrentPublishes` runs publish at once. The entries that went
-  out are marked together every 100 ms, every half batch size, when
-  nothing is left running and when a claim needs their room, so at most a batch size of published entries
-  waits for its mark, as before. Holds after a failure (including the
+  that run and keeps its slot meanwhile (at most the window's worth), so
+  the order per key holds as before. Up to `WithMaxConcurrentPublishes`
+  runs publish at once: with n above 1 a slow key takes one of the n slots
+  and the other keys go on; with the default of 1 the keys still go one at
+  a time, and a slow key still delays the rest. The entries that went out
+  are marked together every 100 ms, every half batch size, when nothing is
+  left running and when a claim needs their room, so at most a batch size
+  of published entries waits for its mark, as before. After an entry fails
+  for good, the entries of its key claimed while it ran are pending again
+  before the next claim and go out before newer entries of the key. Holds after a failure (including the
   wait for stale recovery when the retry could not be recorded), the
   heartbeat of everything claimed, per-row fencing, shutdown within the
   5 s budget and the stop after a failed mark carry over. `FetchPending`

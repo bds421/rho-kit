@@ -14,9 +14,12 @@ import (
 const keyedMarkDelay = 100 * time.Millisecond
 
 // WithPublishKey publishes by key with a rolling claim: each key's entries
-// go out one after another in claim order, different keys go out at once
-// on up to [WithMaxConcurrentPublishes] workers (one key at a time without
-// it), and a slow key does not hold back the others. The relay keeps up to
+// go out one after another in claim order, and different keys go out at
+// once on up to [WithMaxConcurrentPublishes] slots. With n above 1 a slow
+// key takes one of the n slots and the other keys go on; with the default
+// of 1 the keys go one at a time, and a slow key still delays the rest. A
+// key's run keeps its slot while new entries of the key join it, at most
+// the window's worth. The relay keeps up to
 // the batch size of entries claimed and not yet marked, and claims more
 // once at most half of them are left. An entry of a key that is still being
 // published joins that key's queue, so a key has one run at a time. Entries
@@ -34,8 +37,9 @@ const keyedMarkDelay = 100 * time.Millisecond
 // pending, due no earlier than the failed entry's retry, and entries of the
 // key claimed before that retry are held back the same way. The other keys
 // are not affected. An entry that fails for good (after maxAttempts) holds
-// back only the entries of its key claimed while it ran; they are due at
-// once. When the store could not record the failure (a transient database
+// back the entries of its key claimed while it ran; they are due at once,
+// and newer entries of the key wait until the first of them is claimed
+// again (or stale recovery has had time to return it). When the store could not record the failure (a transient database
 // error), the failed entry stays claimed until stale recovery returns it,
 // and its key is held until then: [WithStaleDuration] plus ten poll
 // intervals.
@@ -61,11 +65,32 @@ func WithPublishKey(key func(Entry) string) RelayOption {
 }
 
 // keyHold is a key held back after one of its entries failed: until the
-// failed entry is claimed again, or until it is due, the relay returns the
-// key's entries to pending, due no earlier than that.
+// entry failedID is claimed again, or until the hold ends at until, the
+// relay returns the key's entries to pending, due no earlier than due. After
+// a retry failedID is the failed entry and due and until are its retry;
+// after a failure for good it is the first entry held back, due is zero
+// (at once) and until is when stale recovery has it back at the latest.
 type keyHold struct {
 	failedID string
+	due      time.Time
 	until    time.Time
+}
+
+// failureHold is the hold of a key whose entry failed (failedID, due again
+// at retryAt, zero when for good); first is the oldest entry of the key
+// held back after it, empty when none. It reports false when nothing is to
+// be held.
+func (r *Relay) failureHold(failedID string, retryAt time.Time, first string) (keyHold, bool) {
+	if !retryAt.IsZero() {
+		return keyHold{failedID: failedID, due: retryAt, until: retryAt}, true
+	}
+	if first == "" {
+		return keyHold{}, false
+	}
+	// Newer entries of the key must not overtake the held one while it is
+	// on its way back to pending.
+	back := time.Now().UTC().Add(r.staleDuration + staleRecoveryMultiplier*r.pollInterval)
+	return keyHold{failedID: first, until: back}, true
 }
 
 // keyRun publishes one key's claimed entries one after another. Entries of
@@ -83,6 +108,9 @@ type keyRun struct {
 	failed    bool
 	failedID  string
 	holdUntil time.Time
+	// restID is the first entry the failure left in the queue, empty when
+	// none.
+	restID string
 }
 
 // next returns the run's next entry, or ends the run when its queue is
@@ -107,6 +135,9 @@ func (k *keyRun) fail(id string, holdUntil time.Time) []Entry {
 	defer k.mu.Unlock()
 	k.failed, k.failedID, k.holdUntil, k.ended = true, id, holdUntil, true
 	rest := k.queue
+	if len(rest) > 0 {
+		k.restID = rest[0].ID.String()
+	}
 	k.queue = nil
 	return rest
 }
@@ -324,6 +355,7 @@ func (r *Relay) claimMore(ctx context.Context) {
 			return
 		}
 	}
+	r.resetKeyedHeld(ctx)
 	limit := r.batchSize - k.inFlight - k.unmarked()
 	entries, err := r.store.FetchPending(ctx, limit)
 	if err != nil {
@@ -354,7 +386,7 @@ func (r *Relay) dispatch(ctx context.Context, e Entry) {
 		// The failed entry claimed again ends the hold: it is the key's
 		// first, the others being due no earlier.
 		if h.failedID != e.ID.String() {
-			k.hold(h.until, e)
+			k.hold(h.due, e)
 			return
 		}
 		delete(r.keyHolds, key)
@@ -363,13 +395,20 @@ func (r *Relay) dispatch(ctx context.Context, e Entry) {
 		run.mu.Lock()
 		switch {
 		case run.failed:
-			// The run failed but has not reported yet: hold as it will.
-			h := keyHold{failedID: run.failedID, until: run.holdUntil}
+			// The run failed but has not reported yet: hold as it will. The
+			// entry is the key's oldest held back unless the failure left
+			// some in the queue.
+			first := run.restID
+			if first == "" {
+				first = e.ID.String()
+			}
+			h, ok := r.failureHold(run.failedID, run.holdUntil, first)
+			due := run.holdUntil
 			run.mu.Unlock()
-			if !h.until.IsZero() {
+			if ok {
 				r.keyHolds[key] = h
 			}
-			k.hold(h.until, e)
+			k.hold(due, e)
 			return
 		case !run.ended:
 			run.queue = append(run.queue, e)
@@ -436,8 +475,7 @@ func (r *Relay) endRun(rep runReport) {
 	k := r.keyed
 	run := rep.run
 	run.mu.Lock()
-	taken, failed := run.taken, run.failed
-	h := keyHold{failedID: run.failedID, until: run.holdUntil}
+	taken, failed, failedID, due := run.taken, run.failed, run.failedID, run.holdUntil
 	run.mu.Unlock()
 
 	k.active--
@@ -445,10 +483,16 @@ func (r *Relay) endRun(rep runReport) {
 	if k.runs[run.key] == run {
 		delete(k.runs, run.key)
 	}
-	if failed && !h.until.IsZero() {
-		r.keyHolds[run.key] = h
+	if failed {
+		var first string
+		if len(rep.held) > 0 {
+			first = rep.held[0].ID.String()
+		}
+		if h, ok := r.failureHold(failedID, due, first); ok {
+			r.keyHolds[run.key] = h
+		}
 	}
-	k.hold(h.until, rep.held...)
+	k.hold(due, rep.held...)
 }
 
 // flushKeyed returns the held-back entries to pending and marks the
@@ -458,13 +502,7 @@ func (r *Relay) endRun(rep runReport) {
 // mark stops claims until the next tick, as the batch path stops draining.
 func (r *Relay) flushKeyed(ctx context.Context, force bool) time.Duration {
 	k := r.keyed
-	if len(k.held) > 0 {
-		held := k.held
-		k.held = make(map[time.Time][]string)
-		k.writeMu.Lock()
-		r.resetHeld(ctx, held, k.heartbeat)
-		k.writeMu.Unlock()
-	}
+	r.resetKeyedHeld(ctx)
 	ids, dueIn := k.takePublished(force || k.active == 0 || ctx.Err() != nil, max(r.batchSize/2, 1))
 	if len(ids) == 0 {
 		return dueIn
@@ -480,6 +518,21 @@ func (r *Relay) flushKeyed(ctx context.Context, force bool) time.Duration {
 		k.short = true
 	}
 	return 0
+}
+
+// resetKeyedHeld returns the held-back entries to pending. It runs before
+// every claim, so a held entry is pending again before a newer entry of
+// its key can be claimed.
+func (r *Relay) resetKeyedHeld(ctx context.Context) {
+	k := r.keyed
+	if len(k.held) == 0 {
+		return
+	}
+	held := k.held
+	k.held = make(map[time.Time][]string)
+	k.writeMu.Lock()
+	r.resetHeld(ctx, held, k.heartbeat)
+	k.writeMu.Unlock()
 }
 
 // stopKeyed ends the rolling claim on shutdown: it waits for the runs (they
