@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.79.2 h1:hsKTDeFNp6hOcTBAJuzZhX/Vf644fFBEdIimEGxahP8=
-github.com/bds421/rho-kit/core/v2 v2.79.2/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/data/v2 v2.79.2 h1:7KND+xNIu9yL46lolPb4eWHh1sYuIirbDjXOm5qOydk=
-github.com/bds421/rho-kit/data/v2 v2.79.2/go.mod h1:xqu+yaNknUF5VKBuxWlPxoOQConQlFx9jQr0AX1Iijk=
+github.com/bds421/rho-kit/core/v2 v2.80.0 h1:dQGVZQ3dMBL52+S1ehyX0vd0GNzTcKnAafG1kdRvIRY=
+github.com/bds421/rho-kit/core/v2 v2.80.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/data/v2 v2.80.0 h1:0gp4mJ06Hcax/fDw7OPllgJAd/XxSpYyPjEwzO4BXK0=
+github.com/bds421/rho-kit/data/v2 v2.80.0/go.mod h1:GPfpY8A+xiTgEn7YgRWgfljtxMFpsmjF3HMze2eRFQA=
 github.com/bds421/rho-mclock v0.3.0 h1:q7MoFTjPddDtd0m4B7Ylqy63NP3tL9W7DGrj32CYgU0=
 github.com/bds421/rho-mclock v0.3.0/go.mod h1:3fqGktCVyUwDfvatRY2+KPB6k5sVSpHQZrJOrZgSZrU=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
