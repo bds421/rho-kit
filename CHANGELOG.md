@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.78.0 — Unreleased
+## v2.78.0 — 2026-12-06
 
 Breaking for callers that nest `Pool.InTx` or call `Inbox.Process` inside
 a transaction (both run in a savepoint), and for code that counts on a
