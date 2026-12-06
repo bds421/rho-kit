@@ -338,7 +338,9 @@ type Option func(*Logger)
 // makes on its own and those it queued after a transaction ended; an
 // append inside a transaction never waits, since it would hold the
 // transaction and the chain lock. The wait ends early with the append's
-// context, so with infra/sqldb/pgx set Config.AfterEndTimeout above d.
+// context, so with infra/sqldb/pgx set Config.AfterEndTimeout above d. An
+// outermost InTx whose queued append waits returns up to
+// min(d, Config.AfterEndTimeout) later.
 func WithUnknownHeadRetry(d time.Duration) Option {
 	return func(l *Logger) { l.retryUnknownHead = d }
 }
@@ -536,11 +538,17 @@ func (l *Logger) Log(ctx context.Context, event Event) {
 //     commits, as its last statement, so the chain lock is held only from
 //     that append to COMMIT and the entry commits or rolls back with the
 //     change. A failed append rolls the change back and is returned by the
-//     InTx. When the head is sealed by a key this Logger does not hold
-//     ([ErrChainHeadUnknown]), it does not wait inside the transaction: the
-//     entry is appended right after the change commits instead (not at all
-//     on a rollback), with [WithUnknownHeadRetry], so in that case it is
-//     written after the change, not with it.
+//     InTx. It runs after all other work queued before the commit, so no
+//     lock is taken while it holds the chain lock. When the head is sealed
+//     by a key this Logger does not hold ([ErrChainHeadUnknown]), or the
+//     Store cannot append in this transaction ([ErrCannotJoin], such as a
+//     Postgres transaction that is not READ COMMITTED), it does not wait or
+//     fail inside the transaction: the entry is appended right after the
+//     change commits instead (not at all on a rollback), with
+//     [WithUnknownHeadRetry], so in that case it is written after the
+//     change, not with it. A COMMIT that fails, also one whose outcome is
+//     unknown because the connection was lost, drops such an entry, though
+//     the change may have committed.
 //   - Any other status is appended right after the transaction ends, on
 //     commit and on rollback alike, so a change that rolls back still
 //     leaves its refusal or failure on record, and no second connection is
@@ -601,7 +609,10 @@ func (l *Logger) queue(ctx context.Context, hooks TxHooks, event Event) bool {
 	}
 	return hooks.BeforeCommit(ctx, func(txCtx context.Context) error {
 		err := l.appendChain(txCtx, event)
-		if errors.Is(err, ErrChainHeadUnknown) && hooks.AfterEnd(txCtx, afterEnd(true)) {
+		// Neither waiting for a key nor a transaction the store cannot
+		// append in is a reason to fail the change.
+		deferrable := errors.Is(err, ErrChainHeadUnknown) || errors.Is(err, ErrCannotJoin)
+		if deferrable && hooks.AfterEnd(txCtx, afterEnd(true)) {
 			return nil
 		}
 		return l.reportAppend(txCtx, event, err)

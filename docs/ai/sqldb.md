@@ -278,8 +278,11 @@ pool once enough callers do it at once.
   in order, on the transaction's ctx; `fn` may run statements and queue
   more. Its error rolls the transaction back and is returned by `InTx`. A
   function queued in a nested `InTx` whose savepoint rolls back is dropped
-  with it. Use it for work that must be the transaction's last, such as an
-  append that takes a lock to hold only until COMMIT;
+  with it. `pgxbackend.BeforeCommitLast(ctx, fn)` queues for the last
+  phase: after every `BeforeCommit` function, including those queued while
+  they ran; once it began, `BeforeCommit` refuses more. Use it for work that
+  must be the transaction's very last, such as an append that takes a lock
+  to hold only until COMMIT, so no other queued work takes locks after it;
   `observability/auditlog/postgres` appends success entries this way.
 - `pgxbackend.AfterEnd(ctx, func(ctx, committed bool) error)` queues `fn`
   to run right after the outermost transaction ends, on commit and on
@@ -291,7 +294,9 @@ pool once enough callers do it at once.
   joined with the transaction's own. Each `fn` gets its own deadline,
   `Config.AfterEndTimeout` (`DefaultAfterEndTimeout`, 5 s); a timed-out
   audit append counts as a failed one. A crash between the end and `fn`
-  loses `fn`'s work. Both return false outside an `InTx` transaction (none,
+  loses `fn`'s work. A COMMIT that fails, also one whose outcome is unknown
+  because the connection was lost, gives `committed=false`, though the
+  change may have committed. All three return false outside an `InTx` transaction (none,
   one from `WithTx`, or one whose commit or queue already began), and the
   caller does the work itself.
 - A ctx kept past its transaction (a goroutine started inside `fn`) fails

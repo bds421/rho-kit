@@ -64,7 +64,7 @@ const DefaultLockTimeout = 5 * time.Second
 // ErrNotReadCommitted refuses an append that joins a transaction whose
 // isolation is not READ COMMITTED: its snapshot may predate the newest
 // head, and chaining onto an older one would fork the chain.
-var ErrNotReadCommitted = errors.New("auditlog/postgres: a joined transaction must be READ COMMITTED")
+var ErrNotReadCommitted = fmt.Errorf("auditlog/postgres: a joined transaction must be READ COMMITTED: %w", auditlog.ErrCannotJoin)
 
 // Option configures a [Store].
 type Option func(*Store)
@@ -565,10 +565,13 @@ func signedBytes(metadata json.RawMessage) []byte {
 
 // BeforeCommit implements [auditlog.TxHooks] over infra/sqldb/pgx: inside
 // pgx.Pool.InTx, a success event is appended in that transaction right
-// before it commits, as its last statement, so the chain lock is held only
-// from the append to COMMIT. Outside such a transaction it returns false.
+// before it commits, as its last statement (pgx.BeforeCommitLast, after
+// all other before-commit work), so the chain lock is held only from the
+// append to COMMIT. A transaction that is not READ COMMITTED gets
+// [ErrNotReadCommitted], and the entry is appended right after the commit
+// instead. Outside such a transaction it returns false.
 func (s *Store) BeforeCommit(ctx context.Context, fn func(context.Context) error) bool {
-	return pgxbackend.BeforeCommit(ctx, func(ctx context.Context) error {
+	return pgxbackend.BeforeCommitLast(ctx, func(ctx context.Context) error {
 		tx, _ := pgxbackend.TxFromContext(ctx)
 		return fn(auditlog.Join(ctx, tx))
 	})

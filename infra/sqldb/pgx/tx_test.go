@@ -368,3 +368,34 @@ func TestBeforeCommit_RefusesWithoutAnOpenOwnedTransaction(t *testing.T) {
 	}))
 	assert.False(t, BeforeCommit(kept, fn), "commit began")
 }
+
+func TestBeforeCommitLast_RunsAfterAllOtherBeforeCommitWork(t *testing.T) {
+	var ran []string
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
+		require.True(t, BeforeCommitLast(ctx, func(ctx context.Context) error {
+			ran = append(ran, "last")
+			assert.False(t, BeforeCommit(ctx, func(context.Context) error { return nil }), "no work after the last phase began")
+			return nil
+		}))
+		require.True(t, BeforeCommit(ctx, func(ctx context.Context) error {
+			ran = append(ran, "work")
+			require.True(t, BeforeCommit(ctx, func(context.Context) error { ran = append(ran, "work queued by work"); return nil }))
+			return nil
+		}))
+		return nil
+	}))
+	assert.Equal(t, []string{"work", "work queued by work", "last"}, ran)
+}
+
+// A COMMIT that fails, as when the connection is lost and its outcome is
+// unknown, counts as not committed.
+func TestAfterEnd_FailedCommitIsNotCommitted(t *testing.T) {
+	tx := &fakeTx{commitErr: errors.New("connection lost")}
+	var committed []bool
+	err := runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
+		require.True(t, AfterEnd(ctx, func(_ context.Context, c bool) error { committed = append(committed, c); return nil }))
+		return nil
+	})
+	require.ErrorIs(t, err, tx.commitErr)
+	assert.Equal(t, []bool{false}, committed)
+}

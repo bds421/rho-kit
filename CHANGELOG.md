@@ -3,7 +3,12 @@
 ## v2.79.0 — Unreleased
 
 Breaking for callers of `pgxbackend.AfterEnd` (the function gets the
-outcome) and for own `auditlog.AfterEnder` Stores (now `TxHooks`).
+outcome), for own `auditlog.AfterEnder` Stores (now `TxHooks`), and for
+services that log a success inside `Pool.InTx` without `postgres.WithTx`:
+it was appended on its own at once and is now appended in their
+transaction before COMMIT, so a failed or timed-out append rolls their
+change back, the entry disappears with a rolled-back change, and the chain
+lock is held from the append to COMMIT (below).
 
 ### infra/sqldb/pgx
 
@@ -13,6 +18,11 @@ outcome) and for own `auditlog.AfterEnder` Stores (now `TxHooks`).
   transaction's ctx, and may run statements and queue more. An error rolls
   the transaction back and is returned by `InTx`. A function queued in a
   nested `InTx` whose savepoint rolls back is dropped with it.
+- **feature: `BeforeCommitLast(ctx, fn)` runs after all `BeforeCommit`
+  work.** The last phase starts once no `BeforeCommit` function is left,
+  including those queued while they ran; after that `BeforeCommit` refuses
+  more. For work that must be the very last, such as an append that holds
+  a lock until COMMIT, so no other queued work takes locks after it.
 - **change: `AfterEnd(ctx, func(ctx) error)` → `AfterEnd(ctx, func(ctx,
   committed bool) error)`.** The function learns whether the transaction
   committed, so work that must follow only a commit needs no second hook.
@@ -24,22 +34,32 @@ outcome) and for own `auditlog.AfterEnder` Stores (now `TxHooks`).
   held it while the transaction went on taking row locks: two such
   transactions could deadlock or run into the audit's lock timeout, and
   every other append waited for the rest of the transaction. Now `LogE`
-  queues it with `BeforeCommit`, and it is appended in the transaction as
-  its last statement; it still commits or rolls back with the change, and
-  a failed append still rolls the change back. `postgres.WithTx` is no
-  longer needed inside `InTx`; it stays for transactions begun elsewhere.
-- **change: a success whose chain head is sealed by an unknown key fails
-  the change → is appended right after the commit.** The append inside the
-  transaction does not wait: on `ErrChainHeadUnknown` the entry is queued to
-  run after the transaction ends, only if it committed, outside any
-  transaction. In that case the entry is written right after the change,
-  not with it; a failure is logged, counted as a drop and returned by
-  `InTx`.
+  queues it with `BeforeCommitLast`, and it is appended in the transaction
+  as its last statement, after all other before-commit work. With
+  `postgres.WithTx` it already joined the change and still does. Without
+  it, the success was appended on its own at once; now a failed or
+  timed-out append rolls the change back, the entry disappears with a
+  rolled-back change, and the chain lock is held from the append to
+  COMMIT. `postgres.WithTx` is no longer needed inside `InTx`; it stays for
+  transactions begun elsewhere.
+- **change: a success whose chain head is sealed by an unknown key, or in
+  a transaction that is not READ COMMITTED, fails the change → is
+  appended right after the commit.** The append inside the transaction
+  neither waits nor fails: on `ErrChainHeadUnknown` or
+  `ErrCannotJoin` (new; `postgres.ErrNotReadCommitted` wraps it) the entry
+  is queued to run after the transaction ends, only if it committed,
+  outside any transaction. In that case the entry is written right after
+  the change, not with it; a failure is logged, counted as a drop and
+  returned by `InTx`. A COMMIT that fails, also one whose outcome is
+  unknown because the connection was lost, drops such an entry, though the
+  change may have committed.
 - **feature: `WithUnknownHeadRetry(d)` waits `d` and tries once more** when
   an append outside a transaction (on its own, or queued after one ended)
   meets `ErrChainHeadUnknown`, as after a rotation another replica records
   first. Never inside a transaction. The wait ends with the append's
-  context: with `infra/sqldb/pgx`, set `Config.AfterEndTimeout` above `d`.
+  context: with `infra/sqldb/pgx`, set `Config.AfterEndTimeout` above `d`;
+  an outermost `InTx` whose queued append waits returns up to
+  `min(d, AfterEndTimeout)` later.
 - **change: `auditlog.AfterEnder` → `auditlog.TxHooks`** with
   `BeforeCommit` and `AfterEnd(ctx, func(ctx, committed bool) error)`.
   Refusals and failures are queued after the end as before.

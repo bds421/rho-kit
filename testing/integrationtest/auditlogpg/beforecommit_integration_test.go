@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -74,8 +75,8 @@ func TestPostgres_SuccessesAppendBeforeCommitWithoutDeadlock(t *testing.T) {
 		if err := bump(ctx, pool); err != nil { // waits for the second to commit
 			return err
 		}
-		require.True(t, kitpgx.BeforeCommit(ctx, func(context.Context) error {
-			assert.Equal(t, 1, chainLocks(t, pool), "the append before it holds the chain lock until COMMIT")
+		require.True(t, kitpgx.BeforeCommitLast(ctx, func(context.Context) error {
+			assert.Equal(t, 1, chainLocks(t, pool), "the append queued before it holds the chain lock until COMMIT")
 			return nil
 		}))
 		return nil
@@ -105,7 +106,7 @@ func TestPostgres_SuccessWithAnUnknownHeadAppendsAfterTheCommit(t *testing.T) {
 	boom := errors.New("a later step fails at the commit")
 	err := pool.InTx(ctx, func(ctx context.Context) error {
 		require.NoError(t, work.LogE(ctx, event("rolled_back", auditlog.StatusSuccess)))
-		require.True(t, kitpgx.BeforeCommit(ctx, func(context.Context) error { return boom }))
+		require.True(t, kitpgx.BeforeCommitLast(ctx, func(context.Context) error { return boom }))
 		return nil
 	})
 	require.ErrorIs(t, err, boom)
@@ -125,4 +126,59 @@ func TestPostgres_SuccessWithAnUnknownHeadAppendsAfterTheCommit(t *testing.T) {
 	assert.Contains(t, got, "committed")
 	assert.NotContains(t, got, "rolled_back")
 	require.NoError(t, api.VerifyChain(ctx))
+}
+
+// Work queued before the commit after an audited success still runs before
+// the append: the append is the last statement, so nothing takes a lock
+// while it holds the chain lock.
+func TestPostgres_SuccessAppendsAfterOtherBeforeCommitWork(t *testing.T) {
+	pool := guardedPool(t)
+	logger := newLogger(t, pool.Pool())
+	defer func() { _ = logger.Close() }()
+	ran := false
+	require.NoError(t, pool.InTx(t.Context(), func(ctx context.Context) error {
+		require.NoError(t, logger.LogE(ctx, event("change.done", auditlog.StatusSuccess)))
+		require.True(t, kitpgx.BeforeCommit(ctx, func(ctx context.Context) error {
+			ran = true
+			assert.Zero(t, chainLocks(t, pool), "the append has not run yet")
+			assert.NotContains(t, actions(t, logger), "change.done")
+			return bump(ctx, pool)
+		}))
+		return nil
+	}))
+	assert.True(t, ran)
+	assert.Contains(t, actions(t, logger), "change.done")
+	require.NoError(t, logger.VerifyChain(context.Background()))
+}
+
+// A transaction that is not READ COMMITTED cannot hold the append: the
+// change commits, and its success is appended right after it, and not
+// after a rollback.
+func TestPostgres_SuccessInRepeatableReadAppendsAfterTheCommit(t *testing.T) {
+	pool := guardedPool(t)
+	logger := newLogger(t, pool.Pool())
+	defer func() { _ = logger.Close() }()
+	repeatable := func(ctx context.Context) (pgx.Tx, error) {
+		return pool.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	}
+	change := func(name string, fail error) error {
+		return kitpgx.RunInTx(t.Context(), repeatable, func(ctx context.Context) error {
+			if err := bump(ctx, pool); err != nil {
+				return err
+			}
+			require.NoError(t, logger.LogE(ctx, event(name, auditlog.StatusSuccess)))
+			return fail
+		})
+	}
+	boom := errors.New("boom")
+	require.ErrorIs(t, change("rolled_back", boom), boom)
+	require.NoError(t, change("committed", nil))
+
+	var n int
+	require.NoError(t, pool.Pool().QueryRow(t.Context(), "SELECT n FROM rows WHERE id = 1").Scan(&n))
+	assert.Equal(t, 1, n, "the change committed")
+	got := actions(t, logger)
+	assert.Contains(t, got, "committed")
+	assert.NotContains(t, got, "rolled_back")
+	require.NoError(t, logger.VerifyChain(context.Background()))
 }

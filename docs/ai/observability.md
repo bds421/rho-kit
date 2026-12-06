@@ -138,15 +138,18 @@ Inside `infra/sqldb/pgx` `Pool.InTx` (the Postgres store is an
 `auditlog.TxHooks`), `LogE` queues the event and returns nil:
 
 - A success event is appended in the transaction right before it commits
-  (`pgxbackend.BeforeCommit`), as its last statement, so the chain lock is
-  held only from that append to COMMIT and no row lock is taken after it;
-  the entry commits or rolls back with the change, and a failed append
+  (`pgxbackend.BeforeCommitLast`, after all other work queued with
+  `BeforeCommit`), as its last statement, so the chain lock is held only
+  from that append to COMMIT and no row lock is taken after it; the entry
+  commits or rolls back with the change, and a failed or timed-out append
   rolls the change back and is returned by `InTx`. No `postgres.WithTx` is
   needed. If the chain head is sealed by a key this replica lacks
-  (`ErrChainHeadUnknown`), the append does not wait inside the transaction:
-  the entry is appended right after the change commits (not after a
-  rollback), with `auditlog.WithUnknownHeadRetry`, so in that case it is
-  written after the change, not with it.
+  (`ErrChainHeadUnknown`), or the transaction is not READ COMMITTED
+  (`postgres.ErrNotReadCommitted`, an `auditlog.ErrCannotJoin`), the append
+  does not wait or fail inside the transaction: the entry is appended right
+  after the change commits (not after a rollback), with
+  `auditlog.WithUnknownHeadRetry`, so in that case it is written after the
+  change, not with it.
 - A denied or failed event is appended right after the outermost
   transaction ends (`pgxbackend.AfterEnd`), on commit and on rollback alike,
   on the connection it released, so it stays when the change rolls back and
@@ -154,10 +157,14 @@ Inside `infra/sqldb/pgx` `Pool.InTx` (the Postgres store is an
 
 A failed queued append is logged, counted as a drop and returned by that
 `InTx`, joined with the transaction's own error; a crash between the end of
-the transaction and an after-end append loses that entry. Every event keeps
-the time it was logged; the chain holds the order of the appends.
-`WithUnknownHeadRetry(d)` waits `d` and tries once more for appends outside a
-transaction; set `pgxbackend.Config.AfterEndTimeout` above `d`.
+the transaction and an after-end append loses that entry, and a COMMIT that
+fails, also one whose outcome is unknown because the connection was lost,
+drops an entry queued for after the commit, though the change may have
+committed. Every event keeps the time it was logged; the chain holds the
+order of the appends. `WithUnknownHeadRetry(d)` waits `d` and tries once
+more for appends outside a transaction; set
+`pgxbackend.Config.AfterEndTimeout` above `d`. An outermost `InTx` whose
+queued append waits returns up to `min(d, AfterEndTimeout)` later.
 
 For a transaction begun elsewhere, pass `postgres.WithTx(ctx, tx)`: a success
 event is appended at once inside that READ COMMITTED transaction (another

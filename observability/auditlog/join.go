@@ -12,6 +12,13 @@ import (
 // Log such an event before the success entry, or outside the change.
 var ErrChainHeld = errors.New("auditlog: the joined transaction holds the chain lock; log a refusal or failure before the success entry or outside the change")
 
+// ErrCannotJoin is wrapped by a Store error that refuses to append inside
+// the joined transaction because of what the transaction is, not the
+// event, such as auditlog/postgres.ErrNotReadCommitted. A success queued
+// before a commit that meets it is appended right after the commit
+// instead, outside the transaction.
+var ErrCannotJoin = errors.New("auditlog: the store cannot append inside this transaction")
+
 type joinKey struct{}
 
 type joined struct {
@@ -77,8 +84,9 @@ func withoutJoin(ctx context.Context) context.Context {
 // right after it ends.
 type TxHooks interface {
 	// BeforeCommit queues fn to run in the transaction ctx carries, after
-	// the change and right before COMMIT, with a ctx that joins it
-	// ([Join]); fn's error rolls the transaction back. It returns false,
+	// the change and all its other before-commit work, right before COMMIT,
+	// with a ctx that joins it ([Join]); fn's error rolls the transaction
+	// back. It returns false,
 	// queuing nothing, when ctx carries no transaction it can wait for.
 	BeforeCommit(ctx context.Context, fn func(context.Context) error) bool
 	// AfterEnd queues fn to run right after the transaction ctx carries

@@ -61,13 +61,14 @@ type txState struct {
 	owned bool
 
 	// The fields below are used on the outermost state only.
-	savepoints      atomic.Int64 // names the next savepoint
-	afterEndTimeout time.Duration
-	mu              sync.Mutex
-	beforeCommit    []func(context.Context) error       // queued by BeforeCommit
-	committing      bool                                // runBeforeCommit finished
-	afterEnd        []func(context.Context, bool) error // queued by AfterEnd
-	drained         bool                                // runAfterEnd took the queue
+	savepoints       atomic.Int64 // names the next savepoint
+	afterEndTimeout  time.Duration
+	mu               sync.Mutex
+	beforeCommit     []func(context.Context) error       // queued by BeforeCommit
+	beforeCommitLast []func(context.Context) error       // queued by BeforeCommitLast
+	phase            int                                 // phaseOpen, phaseLast, phaseCommitting
+	afterEnd         []func(context.Context, bool) error // queued by AfterEnd
+	drained          bool                                // runAfterEnd took the queue
 }
 
 // root returns the outermost transaction s is nested in.
@@ -92,67 +93,102 @@ func ownedRoot(ctx context.Context) (*txState, *txState, bool) {
 // BeforeCommit queues fn to run in the outermost transaction ctx carries,
 // after its [Pool.InTx] callback returned nil and right before COMMIT, in
 // the order queued. fn gets the transaction's ctx and may run statements
-// through [Pool.Querier]; it may queue more with BeforeCommit or
-// [AfterEnd]. An error from fn rolls the transaction back and is returned
-// by the outermost InTx; the functions after it do not run. A function
-// queued inside a nested InTx whose savepoint rolls back is dropped with
-// it. Use it for work that must be the last thing a transaction does, such
-// as an append that takes a lock to hold only until COMMIT.
+// through [Pool.Querier]; it may queue more with BeforeCommit,
+// [BeforeCommitLast] or [AfterEnd]. An error from fn rolls the transaction
+// back and is returned by the outermost InTx; the functions after it do
+// not run. A function queued inside a nested InTx whose savepoint rolls
+// back is dropped with it.
 //
 // BeforeCommit returns false, and queues nothing, when ctx carries no open
-// transaction begun by [Pool.InTx], or its commit already began.
+// transaction begun by [Pool.InTx], or its last phase already began.
 func BeforeCommit(ctx context.Context, fn func(context.Context) error) bool {
+	return queueBeforeCommit(ctx, fn, false)
+}
+
+// BeforeCommitLast is [BeforeCommit] for the last phase: fn runs after
+// every BeforeCommit function, including those queued while they ran, and
+// once it began, BeforeCommit refuses more. Use it for work that must be
+// the transaction's very last, such as an append that takes a lock to hold
+// only until COMMIT: no other queued work takes locks after it.
+func BeforeCommitLast(ctx context.Context, fn func(context.Context) error) bool {
+	return queueBeforeCommit(ctx, fn, true)
+}
+
+func queueBeforeCommit(ctx context.Context, fn func(context.Context) error, last bool) bool {
 	s, r, ok := ownedRoot(ctx)
 	if !ok || fn == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.committing || s.active() != nil {
+	if r.phase == phaseCommitting || (!last && r.phase == phaseLast) || s.active() != nil {
 		return false
 	}
-	r.beforeCommit = append(r.beforeCommit, fn)
+	q := &r.beforeCommit
+	if last {
+		q = &r.beforeCommitLast
+	}
+	*q = append(*q, fn)
 	return true
 }
 
-// runBeforeCommit runs the queued functions, including those they queue,
-// on ctx, the transaction's own.
+// Phases of the outermost transaction's end.
+const (
+	phaseOpen       = iota // BeforeCommit and BeforeCommitLast queue
+	phaseLast              // only BeforeCommitLast queues
+	phaseCommitting        // nothing queues before the commit any more
+)
+
+// runBeforeCommit runs the BeforeCommit functions until none is left, then
+// the BeforeCommitLast ones, on ctx, the transaction's own.
 func (s *txState) runBeforeCommit(ctx context.Context) error {
-	for {
+	defer func() {
 		s.mu.Lock()
-		fns := s.beforeCommit
-		s.beforeCommit = nil
-		if len(fns) == 0 {
-			s.committing = true
-		}
+		s.phase = phaseCommitting
 		s.mu.Unlock()
-		if len(fns) == 0 {
-			return nil
-		}
-		for _, fn := range fns {
-			if err := fn(ctx); err != nil {
-				s.mu.Lock()
-				s.committing = true
-				s.mu.Unlock()
-				return err
+	}()
+	for _, last := range []bool{false, true} {
+		for {
+			s.mu.Lock()
+			q := &s.beforeCommit
+			if last {
+				q = &s.beforeCommitLast
+			}
+			fns := *q
+			*q = nil
+			if len(fns) == 0 && !last {
+				s.phase = phaseLast
+			}
+			s.mu.Unlock()
+			if len(fns) == 0 {
+				break
+			}
+			for _, fn := range fns {
+				if err := fn(ctx); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
 }
 
 // beforeCommitMark and dropBeforeCommit drop what a rolled-back savepoint
-// queued with BeforeCommit.
-func (s *txState) beforeCommitMark() int {
+// queued before the commit.
+func (s *txState) beforeCommitMark() [2]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.beforeCommit)
+	return [2]int{len(s.beforeCommit), len(s.beforeCommitLast)}
 }
 
-func (s *txState) dropBeforeCommit(mark int) {
+func (s *txState) dropBeforeCommit(mark [2]int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if mark < len(s.beforeCommit) {
-		s.beforeCommit = s.beforeCommit[:mark]
+	if mark[0] < len(s.beforeCommit) {
+		s.beforeCommit = s.beforeCommit[:mark[0]]
+	}
+	if mark[1] < len(s.beforeCommitLast) {
+		s.beforeCommitLast = s.beforeCommitLast[:mark[1]]
 	}
 }
 
@@ -166,7 +202,9 @@ func (s *txState) dropBeforeCommit(mark int) {
 // a rollback, or work that follows only a commit. Queued functions run in
 // order; their errors are returned by the outermost [Pool.InTx], joined
 // with the transaction's own. A crash between the end of the transaction
-// and fn loses fn's work.
+// and fn loses fn's work. A COMMIT that fails, also one whose outcome is
+// unknown because the connection was lost, gives committed=false, though
+// the change may have committed.
 //
 // AfterEnd returns false, and queues nothing, when ctx carries no
 // transaction begun by [Pool.InTx] (none, one from [WithTx], or one that
