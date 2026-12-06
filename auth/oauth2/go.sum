@@ -1,9 +1,9 @@
-github.com/bds421/rho-kit/core/v2 v2.78.0 h1:PYyRhC6tLE6WgrRS1zQjlRrDK2TelnM/ShDWrxnByuU=
-github.com/bds421/rho-kit/core/v2 v2.78.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/observability/v2 v2.78.0 h1:sCPgKGAnkcOe8CVpokOdwy9e5/0JbAkSSU5rpeCtpps=
-github.com/bds421/rho-kit/observability/v2 v2.78.0/go.mod h1:mu3uCPpCXrI+JT+p4NS/4RbkvKm4tSMkLoTSoEcVbw4=
-github.com/bds421/rho-kit/resilience/v2 v2.78.0 h1:hBCzOjY3nMVlViiR7UpgpMDu7HbIhJeM79QAAKnnHYQ=
-github.com/bds421/rho-kit/resilience/v2 v2.78.0/go.mod h1:d9SXl7WqP50g9fUzIxLX6sxKsG1HdqsN9gCC9EV0YUs=
+github.com/bds421/rho-kit/core/v2 v2.79.0 h1:MmFyAAAq0/qyRurxoUgq2de+5RRdm4UCSyUG+xRUPoY=
+github.com/bds421/rho-kit/core/v2 v2.79.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/observability/v2 v2.79.0 h1:GAJgHJcd9apQGCnMQ6Qh+grjQM93UluRoQZ53VfGRNo=
+github.com/bds421/rho-kit/observability/v2 v2.79.0/go.mod h1:rM2emc4jJ2lABUjRXub810xe2AmFRrQs6ePpka2BT5o=
+github.com/bds421/rho-kit/resilience/v2 v2.79.0 h1:HgQHsPgqvf5EH4XIxvcRzSWFi8yVyMuFD9bb1N/P0ZA=
+github.com/bds421/rho-kit/resilience/v2 v2.79.0/go.mod h1:rilvFAWqaXK986RSKwQeBATNt4q4y5N74gDCvu6kePY=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cenkalti/backoff/v6 v6.0.1 h1:sjqUu1q4wY0FfFEkBmM3bVIHfr1QGq4nATg9M5VWj1U=
