@@ -91,41 +91,59 @@ func TestPostgres_SuccessesAppendBeforeCommitWithoutDeadlock(t *testing.T) {
 // A success whose head is sealed by a key this replica lacks does not wait
 // inside the transaction for its hour-long retry: it is appended right after
 // the commit, here once the rotation is recorded, and not after a rollback.
+// Each case starts on a database whose head the replica cannot chain onto.
 func TestPostgres_SuccessWithAnUnknownHeadAppendsAfterTheCommit(t *testing.T) {
 	ctx := context.Background()
-	pool := guardedPool(t)
-	store := postgresstore.New(pool.Pool())
-	old := auditlog.ChainKey{ID: "1", Key: testChainKey}
-	next := auditlog.ChainKey{ID: "2", Key: bytes.Repeat([]byte("n"), auditlog.MinChainKeyLen)}
-	require.NoError(t, auditlog.New(store, auditlog.WithChainKeys(old), auditlog.WithCursorKey(testCursorKey)).
-		LogE(ctx, event("old", auditlog.StatusSuccess)))
-	work := auditlog.New(store, auditlog.WithChainKeys(next), auditlog.WithCursorKey(testCursorKey),
-		auditlog.WithUnknownHeadRetry(time.Hour))
-	api := auditlog.New(store, auditlog.WithChainKeys(next, old), auditlog.WithCursorKey(testCursorKey))
+	unknownHead := func(t *testing.T) (pool *kitpgx.Pool, work, api *auditlog.Logger) {
+		pool = guardedPool(t)
+		store := postgresstore.New(pool.Pool())
+		old := auditlog.ChainKey{ID: "1", Key: testChainKey}
+		next := auditlog.ChainKey{ID: "2", Key: bytes.Repeat([]byte("n"), auditlog.MinChainKeyLen)}
+		require.NoError(t, auditlog.New(store, auditlog.WithChainKeys(old), auditlog.WithCursorKey(testCursorKey)).
+			LogE(ctx, event("old", auditlog.StatusSuccess)))
+		work = auditlog.New(store, auditlog.WithChainKeys(next), auditlog.WithCursorKey(testCursorKey),
+			auditlog.WithUnknownHeadRetry(time.Hour))
+		api = auditlog.New(store, auditlog.WithChainKeys(next, old), auditlog.WithCursorKey(testCursorKey))
+		return pool, work, api
+	}
 
-	boom := errors.New("a later step fails at the commit")
-	err := pool.InTx(ctx, func(ctx context.Context) error {
-		require.NoError(t, work.LogE(ctx, event("rolled_back", auditlog.StatusSuccess)))
-		require.True(t, kitpgx.BeforeCommitLast(ctx, func(context.Context) error { return boom }))
-		return nil
+	t.Run("rolled back", func(t *testing.T) {
+		pool, work, api := unknownHead(t)
+		boom := errors.New("a later step fails at the commit")
+		err := pool.InTx(ctx, func(ctx context.Context) error {
+			// Recorded after the end even on the rollback, before the
+			// re-queued entry: if that entry ran despite the rollback, it
+			// would now succeed.
+			require.True(t, kitpgx.AfterEnd(ctx, func(ctx context.Context, committed bool) error {
+				require.False(t, committed)
+				return api.RecordRotation(ctx)
+			}))
+			require.NoError(t, work.LogE(ctx, event("rolled_back", auditlog.StatusSuccess)))
+			require.True(t, kitpgx.BeforeCommitLast(ctx, func(context.Context) error { return boom }))
+			return nil
+		})
+		require.ErrorIs(t, err, boom)
+		require.NotErrorIs(t, err, auditlog.ErrChainHeadUnknown)
+		assert.NotContains(t, actions(t, api), "rolled_back")
+		require.NoError(t, api.VerifyChain(ctx))
 	})
-	require.ErrorIs(t, err, boom)
 
-	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
-		require.NoError(t, bump(ctx, pool))
-		require.NoError(t, work.LogE(ctx, event("committed", auditlog.StatusSuccess)))
-		// Queued before the re-queued entry, so it runs first.
-		require.True(t, kitpgx.AfterEnd(ctx, func(ctx context.Context, committed bool) error {
-			require.True(t, committed)
-			assert.NotContains(t, actions(t, api), "committed", "not with the change")
-			return api.RecordRotation(ctx)
+	t.Run("committed", func(t *testing.T) {
+		pool, work, api := unknownHead(t)
+		require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
+			require.NoError(t, bump(ctx, pool))
+			require.NoError(t, work.LogE(ctx, event("committed", auditlog.StatusSuccess)))
+			// Queued before the re-queued entry, so it runs first.
+			require.True(t, kitpgx.AfterEnd(ctx, func(ctx context.Context, committed bool) error {
+				require.True(t, committed)
+				assert.NotContains(t, actions(t, api), "committed", "not with the change")
+				return api.RecordRotation(ctx)
+			}))
+			return nil
 		}))
-		return nil
-	}))
-	got := actions(t, api)
-	assert.Contains(t, got, "committed")
-	assert.NotContains(t, got, "rolled_back")
-	require.NoError(t, api.VerifyChain(ctx))
+		assert.Contains(t, actions(t, api), "committed")
+		require.NoError(t, api.VerifyChain(ctx))
+	})
 }
 
 // Work queued before the commit after an audited success still runs before
@@ -161,13 +179,16 @@ func TestPostgres_SuccessInRepeatableReadAppendsAfterTheCommit(t *testing.T) {
 	repeatable := func(ctx context.Context) (pgx.Tx, error) {
 		return pool.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	}
+	// A failure at the commit, after the append met the transaction it
+	// cannot join, so the re-queued entry sees the rollback.
 	change := func(name string, fail error) error {
 		return kitpgx.RunInTx(t.Context(), repeatable, func(ctx context.Context) error {
 			if err := bump(ctx, pool); err != nil {
 				return err
 			}
 			require.NoError(t, logger.LogE(ctx, event(name, auditlog.StatusSuccess)))
-			return fail
+			require.True(t, kitpgx.BeforeCommitLast(ctx, func(context.Context) error { return fail }))
+			return nil
 		})
 	}
 	boom := errors.New("boom")

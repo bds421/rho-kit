@@ -399,3 +399,21 @@ func TestAfterEnd_FailedCommitIsNotCommitted(t *testing.T) {
 	require.ErrorIs(t, err, tx.commitErr)
 	assert.Equal(t, []bool{false}, committed)
 }
+
+// A rolled-back savepoint drops what it queued for the last phase too,
+// and keeps what was queued before it.
+func TestBeforeCommitLast_DroppedWithARolledBackSavepoint(t *testing.T) {
+	var ran []string
+	p := &Pool{}
+	boom := errors.New("boom")
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
+		require.True(t, BeforeCommitLast(ctx, func(context.Context) error { ran = append(ran, "before the savepoint"); return nil }))
+		require.ErrorIs(t, p.InTx(ctx, func(ctx context.Context) error {
+			require.True(t, BeforeCommitLast(ctx, func(context.Context) error { ran = append(ran, "rolled back"); return nil }))
+			return boom
+		}), boom)
+		require.True(t, BeforeCommitLast(ctx, func(context.Context) error { ran = append(ran, "after the savepoint"); return nil }))
+		return nil
+	}))
+	assert.Equal(t, []string{"before the savepoint", "after the savepoint"}, ran)
+}
