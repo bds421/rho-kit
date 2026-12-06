@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
-	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.3
+	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.4
 	github.com/bds421/rho-kit/core/v2 v2.80.0
 	github.com/bds421/rho-kit/infra/v2 v2.80.0
 	github.com/bds421/rho-kit/observability/v2 v2.80.0
