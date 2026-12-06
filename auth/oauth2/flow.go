@@ -120,8 +120,7 @@ func NewFlow(state StateStore, opts ...FlowOption) (*Flow, error) {
 		}
 	}
 	if f.httpClient == nil {
-		// kit-doctor:allow default-http-client reason="callers inject a hardened client with WithFlowHTTPClient"
-		f.httpClient = &http.Client{Timeout: 10 * time.Second}
+		f.httpClient = defaultHTTPClient()
 	}
 	if f.keyRefetch <= 0 {
 		return nil, errors.New("oauth2: the key refetch interval must be positive")

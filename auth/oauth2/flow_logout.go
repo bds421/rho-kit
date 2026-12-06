@@ -189,10 +189,7 @@ func (f *Flow) logoutVerifier(ctx context.Context, provider *oidc.Provider, cfg 
 	f.mu.Lock()
 	set, ok := f.logoutKeys[cfg.Issuer]
 	if !ok || set.jwksURL != meta.JWKSURL {
-		next := f.httpClient.Transport
-		if next == nil {
-			next = http.DefaultTransport
-		}
+		next := transportOf(f.httpClient)
 		// A copy of the caller's client keeps its redirect policy (an egress
 		// guard's) and timeout; only the transport is bounded.
 		fetch := &boundedFetch{next: next, every: f.keyRefetch, now: f.now}

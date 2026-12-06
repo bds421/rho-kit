@@ -78,8 +78,7 @@ func NewConnector(state StateStore, opts ...ConnectorOption) (*Connector, error)
 		opt(c)
 	}
 	if c.httpClient == nil {
-		// kit-doctor:allow default-http-client reason="callers inject a hardened client with WithConnectorHTTPClient"
-		c.httpClient = &http.Client{Timeout: 10 * time.Second}
+		c.httpClient = defaultHTTPClient()
 	}
 	if c.stateTTL <= 0 || c.refreshAhead < 0 || c.now == nil {
 		return nil, errors.New("oauth2: connector state TTL must be positive, refresh ahead not negative")

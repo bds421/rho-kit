@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.79.2 — 2026-12-06
+
+### auth/oauth2
+
+- **fix: no request goes through the bare `http.DefaultTransport` any
+  more.** The token exchange and the back-channel logout key fetch wrap the
+  client's transport; a client without one fell back to
+  `http.DefaultTransport`, which bounds neither the response header nor the
+  dial. They now fall back to the module's bounded default transport (dial,
+  TLS handshake and response header timeouts, shared so connections are
+  reused). The default client of `Client`, `Flow` and `Connector` uses the
+  same transport with its 10 s timeout. An injected client's transport,
+  redirect policy and timeout are kept, and the logout key fetch stays
+  bounded as before. `kit-doctor` reports no `default-http-client` finding
+  for the module.
+
 ## v2.79.1 — 2026-12-06
 
 ### observability/auditlog

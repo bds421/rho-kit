@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,4 +176,29 @@ func TestFlow_LogoutKeysKeepTheClientsRedirectPolicy(t *testing.T) {
 	following := newFlow(t, iss)
 	_, err = following.VerifyLogoutToken(context.Background(), cfg, token())
 	require.NoError(t, err, "the same redirect where the client allows it")
+}
+
+// countingTransport counts the requests that pass through it.
+type countingTransport struct {
+	next http.RoundTripper
+	n    atomic.Int64
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return c.next.RoundTrip(r)
+}
+
+// The logout key fetch sends through the injected client's transport.
+func TestFlow_LogoutKeysUseTheInjectedTransport(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	client := *iss.Client()
+	counting := &countingTransport{next: client.Transport}
+	client.Transport = counting
+	flow := newFlow(t, iss, oauth2.WithFlowHTTPClient(&client))
+	cfg := oauth2.Config{Issuer: iss.URL(), ClientID: "app", RedirectURL: flowCallback}
+	_, err := flow.VerifyLogoutToken(context.Background(), cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
+	require.NoError(t, err)
+	assert.Equal(t, 1, iss.KeyFetches())
+	assert.GreaterOrEqual(t, counting.n.Load(), int64(2), "discovery and the key fetch")
 }

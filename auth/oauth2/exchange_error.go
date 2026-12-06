@@ -54,10 +54,7 @@ type exchangeStatus struct {
 
 // recording is client sending through a fresh exchangeStatus.
 func recording(client *http.Client) (*http.Client, *exchangeStatus) {
-	s := &exchangeStatus{next: client.Transport}
-	if s.next == nil {
-		s.next = http.DefaultTransport
-	}
+	s := &exchangeStatus{next: transportOf(client)}
 	c := *client
 	c.Transport = s
 	return &c, s
