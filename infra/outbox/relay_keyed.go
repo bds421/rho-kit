@@ -222,6 +222,10 @@ type keyed struct {
 	short       bool
 	recoveredAt time.Time
 
+	// markDue wakes a step waiting a poll interval when the first entry is
+	// published, so its mark is due within keyedMarkDelay.
+	markDue chan struct{}
+
 	// pubMu guards published and publishedAt, which the runs append to.
 	pubMu       sync.Mutex
 	published   []string
@@ -232,17 +236,24 @@ func newKeyed(r *Relay) *keyed {
 	return &keyed{
 		slots:    &runSlots{free: r.maxConcurrentPublish},
 		finished: make(chan runReport, r.batchSize),
+		markDue:  make(chan struct{}, 1),
 		runs:     make(map[string]*keyRun),
 		held:     make(map[time.Time][]string),
 	}
 }
 
-// addPublished records an entry that went out; called by the runs.
+// addPublished records an entry that went out; called by the runs. The
+// first entry of a group wakes the step (markDue), which then waits for
+// the group's mark at most keyedMarkDelay.
 func (k *keyed) addPublished(id string) {
 	k.pubMu.Lock()
 	defer k.pubMu.Unlock()
 	if len(k.published) == 0 {
 		k.publishedAt = time.Now()
+		select {
+		case k.markDue <- struct{}{}:
+		default:
+		}
 	}
 	k.published = append(k.published, id)
 }
@@ -321,6 +332,7 @@ func (r *Relay) keyedStep(ctx context.Context, fresh bool) {
 	case rep := <-k.finished:
 		r.endRun(rep)
 	case <-timer.C:
+	case <-k.markDue:
 	case <-r.wake:
 		k.short = false
 	case <-ctx.Done():

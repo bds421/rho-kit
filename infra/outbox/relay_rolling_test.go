@@ -177,17 +177,19 @@ func TestRelay_PublishKeyKeepsOrderAcrossRollingClaims(t *testing.T) {
 	})
 }
 
-// TestRelay_PublishKeyShutdownWithRunsInFlight: shutdown while two runs
-// are in flight, one of them extended by a later claim. What went out is
-// marked, the entry still queued in a run and the unclaimed one are pending
-// and due at once, and nothing is published twice.
+// TestRelay_PublishKeyShutdownWithRunsInFlight: shutdown while runs are in
+// flight, a's extended by a later claim. b-1 waits until a-1 has started,
+// so a-0 has gone out by the time key b ends and the relay claims again.
+// Whatever the claims took: what went out is marked, everything else is
+// pending and due at once (a-2, if claimed, was reset: a claimed row left
+// alone would still be processing), and nothing went out twice.
 func TestRelay_PublishKeyShutdownWithRunsInFlight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &resetterStore{}
 		ids := seedKeyed(t, store, "a", "b", "a", "b", "a", "b", "c")
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		pub := &timedPublisher{block: map[string]bool{"a-1": true, "b-2": true}, gate: make(chan struct{})}
+		pub := &inFlightPublisher{aEntered: make(chan struct{})}
 		relay := outbox.NewRelay(store, pub, quietLogger(),
 			outbox.WithPollInterval(time.Hour),
 			outbox.WithBatchSize(4),
@@ -196,26 +198,47 @@ func TestRelay_PublishKeyShutdownWithRunsInFlight(t *testing.T) {
 		)
 		done := make(chan error, 1)
 		go func() { done <- relay.Start(ctx) }()
-		// Claim one: a-0 b-0 a-1 b-1. Key b ends, a blocks on a-1, so the
-		// second claim takes a-2, queued behind a-1, and b-2, which blocks.
 		synctest.Wait()
 		cancel()
 		require.NoError(t, <-done)
 
 		published, _ := pub.snapshot()
-		assert.ElementsMatch(t, []string{"a-0", "a-1", "b-0", "b-1", "b-2"}, published)
-		_, reset, _, _ := store.snapshot()
-		assert.Contains(t, reset, ids["a-2"], "a-2 was claimed into a's run")
+		seen := make(map[string]bool)
+		for _, m := range published {
+			assert.False(t, seen[m], "%s went out twice", m)
+			seen[m] = true
+		}
+		assert.Subset(t, published, []string{"a-0", "a-1", "b-0", "b-1"})
 		for m, entryID := range ids {
 			e, _ := store.findByID(uuid.MustParse(entryID))
-			if m == "a-2" || m == "c-0" {
-				assert.Equal(t, outbox.StatusPending, e.Status, m)
-				assert.Nil(t, e.NextRetryAt, m)
+			if seen[m] {
+				assert.Equal(t, outbox.StatusPublished, e.Status, m)
 				continue
 			}
-			assert.Equal(t, outbox.StatusPublished, e.Status, m)
+			assert.Equal(t, outbox.StatusPending, e.Status, m)
+			assert.Nil(t, e.NextRetryAt, m)
 		}
 	})
+}
+
+// inFlightPublisher holds b-1 until a-1 has started; a-1 and b-2 block
+// until shutdown and then count as sent.
+type inFlightPublisher struct {
+	scriptedPublisher
+	aEntered chan struct{}
+}
+
+func (p *inFlightPublisher) Publish(ctx context.Context, entry outbox.Entry) error {
+	switch entry.MessageID {
+	case "a-1":
+		close(p.aEntered)
+		<-ctx.Done()
+	case "b-1":
+		<-p.aEntered
+	case "b-2":
+		<-ctx.Done()
+	}
+	return p.scriptedPublisher.Publish(ctx, entry)
 }
 
 // TestRelay_PublishKeyFailedMarkStopsClaims: when marks fail, the rolling
@@ -451,5 +474,36 @@ func TestRelay_PublishKeyPermanentFailureHoldsUntilTheRestIsBack(t *testing.T) {
 		time.Sleep(10 * time.Second) // fake time: past stale recovery
 		published, _ := pub.snapshot()
 		assert.Equal(t, []string{"a-1", "a-2"}, published)
+	})
+}
+
+// TestRelay_PublishKeyMarksWithinTheDelay: an entry that goes out while the
+// relay waits a long poll interval is marked within keyedMarkDelay, not at
+// the next poll. a-1 keeps the run going, so no run end wakes the relay.
+func TestRelay_PublishKeyMarksWithinTheDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &resetterStore{}
+		ids := seedKeyed(t, store, "a", "a")
+		pub := &timedPublisher{
+			took: func(e outbox.Entry) time.Duration {
+				if e.MessageID == "a-0" {
+					return time.Second
+				}
+				return 0
+			},
+			block: map[string]bool{"a-1": true},
+			gate:  make(chan struct{}),
+		}
+		relay := outbox.NewRelay(store, pub, quietLogger(),
+			outbox.WithPollInterval(time.Hour),
+			outbox.WithPublishKey(byRoutingKey),
+		)
+		stop := startRelay(t, relay)
+		defer stop()
+
+		time.Sleep(time.Second + 150*time.Millisecond) // fake time: a-0 out at 1 s
+		e, _ := store.findByID(uuid.MustParse(ids["a-0"]))
+		assert.Equal(t, outbox.StatusPublished, e.Status, "marked within 100 ms of going out")
+		close(pub.gate)
 	})
 }
