@@ -5,14 +5,17 @@
 ### auth/oauth2
 
 - **fix: no request goes through the bare `http.DefaultTransport` any
-  more.** The token exchange and the back-channel logout key fetch wrap the
-  client's transport; a client without one fell back to
-  `http.DefaultTransport`, which bounds neither the response header nor the
-  dial. They now fall back to the module's bounded default transport (dial,
-  TLS handshake and response header timeouts, shared so connections are
-  reused). The default client of `Client`, `Flow` and `Connector` uses the
-  same transport with its 10 s timeout. An injected client's transport,
-  redirect policy and timeout are kept, and the logout key fetch stays
+  more.** A client without a transport sent discovery, token exchange,
+  refresh, userinfo and JWKS requests through `http.DefaultTransport`, the
+  process-wide transport any package may change, whose bounds the kit does
+  not set. `NewClient`, `NewFlow` and
+  `NewConnector` now give the default client, and an injected client
+  without a transport, the module's bounded shared transport (dial and TLS
+  handshake timeouts, idle limits, proxy from the environment); an injected
+  client keeps its own `Timeout`, `CheckRedirect` and `Jar`, which is the
+  one limit on a request, and the caller's `*http.Client` is not changed.
+  An injected client with a transport keeps it. An egress guard (an SSRF
+  allowlist) is the caller's injected client. The logout key fetch stays
   bounded as before. `kit-doctor` reports no `default-http-client` finding
   for the module.
 

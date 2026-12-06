@@ -2,7 +2,9 @@ package oauth2
 
 import (
 	"net/http"
+	"net/http/cookiejar"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,25 +14,45 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// The default client is bounded and never sends through http.DefaultTransport.
-func TestDefaultHTTPClient_IsBounded(t *testing.T) {
-	c := defaultHTTPClient()
-	assert.Equal(t, defaultTimeout, c.Timeout)
-	tr, ok := c.Transport.(*http.Transport)
+// The shared transport bounds the dial and the TLS handshake, not the wait
+// for the answer: the client's Timeout is the one limit on a request, so a
+// client injected with 60 s is not cut short earlier.
+func TestDefaultTransport_IsBoundedButLeavesTheRequestToTheClient(t *testing.T) {
+	tr, ok := defaultTransport().(*http.Transport)
 	require.True(t, ok)
-	assert.NotSame(t, http.DefaultTransport, c.Transport)
+	assert.NotSame(t, http.DefaultTransport, defaultTransport())
 	assert.Positive(t, tr.TLSHandshakeTimeout)
-	assert.Positive(t, tr.ResponseHeaderTimeout)
-	assert.Same(t, c.Transport, defaultHTTPClient().Transport, "one transport, so connections are reused")
+	assert.NotNil(t, tr.DialContext)
+	assert.Positive(t, tr.MaxIdleConnsPerHost)
+	assert.Zero(t, tr.ResponseHeaderTimeout, "the client's Timeout bounds the request")
+	assert.Same(t, defaultTransport(), defaultTransport(), "one transport, so connections are reused")
+}
+
+func TestBoundedClient(t *testing.T) {
+	def := boundedClient(nil)
+	assert.Equal(t, defaultTimeout, def.Timeout)
+	assert.Same(t, defaultTransport(), def.Transport)
+
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	redirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	callers := &http.Client{Timeout: time.Minute, CheckRedirect: redirect, Jar: jar}
+	got := boundedClient(callers)
+	assert.Same(t, defaultTransport(), got.Transport, "not http.DefaultTransport")
+	assert.Equal(t, time.Minute, got.Timeout)
+	assert.NotNil(t, got.CheckRedirect)
+	assert.Same(t, jar, got.Jar)
+	assert.Nil(t, callers.Transport, "the caller's client is not changed")
+
+	injected := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })}
+	assert.Same(t, injected, boundedClient(injected), "a client with a transport is used as it is")
 }
 
 func TestTransportOf_UsesTheInjectedTransportElseTheBoundedDefault(t *testing.T) {
 	injected := roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, http.ErrHandlerTimeout })
-	assert.NotNil(t, transportOf(&http.Client{Transport: injected}))
 	_, err := transportOf(&http.Client{Transport: injected}).RoundTrip(&http.Request{})
 	assert.ErrorIs(t, err, http.ErrHandlerTimeout, "the injected transport")
 	assert.Same(t, defaultTransport(), transportOf(&http.Client{}), "not http.DefaultTransport")
-	assert.NotSame(t, http.DefaultTransport, transportOf(&http.Client{}))
 }
 
 // The token exchange records through the caller's transport and keeps the
@@ -52,7 +74,4 @@ func TestRecording_SendsThroughTheInjectedTransport(t *testing.T) {
 	assert.EqualValues(t, http.StatusTeapot, status.status.Load())
 	assert.EqualValues(t, 3, c.Timeout, "the caller's timeout")
 	assert.NotNil(t, c.CheckRedirect, "the caller's redirect policy")
-
-	_, status = recording(&http.Client{})
-	assert.Same(t, defaultTransport(), status.next, "not http.DefaultTransport")
 }

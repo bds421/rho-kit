@@ -41,8 +41,11 @@ type Connector struct {
 type ConnectorOption func(*Connector)
 
 // WithConnectorHTTPClient sets the client for token requests, for example
-// one whose dialer refuses private addresses. Default: a client with a
-// 10-second timeout.
+// one whose dialer refuses private addresses (the egress guard is the
+// injected client's transport). A client without a transport gets the
+// module's bounded shared transport (dial and TLS handshake timeouts, idle
+// limits, proxy from the environment) and keeps its own Timeout,
+// CheckRedirect and Jar. Default: a 10-second timeout on that transport.
 func WithConnectorHTTPClient(c *http.Client) ConnectorOption {
 	return func(cn *Connector) { cn.httpClient = c }
 }
@@ -77,9 +80,7 @@ func NewConnector(state StateStore, opts ...ConnectorOption) (*Connector, error)
 		}
 		opt(c)
 	}
-	if c.httpClient == nil {
-		c.httpClient = defaultHTTPClient()
-	}
+	c.httpClient = boundedClient(c.httpClient)
 	if c.stateTTL <= 0 || c.refreshAhead < 0 || c.now == nil {
 		return nil, errors.New("oauth2: connector state TTL must be positive, refresh ahead not negative")
 	}

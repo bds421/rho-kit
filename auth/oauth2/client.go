@@ -82,9 +82,14 @@ type Client struct {
 // Option configures a [Client].
 type Option func(*Client)
 
-// WithHTTPClient overrides the http.Client used for discovery + token
-// + userinfo. Default: 10s timeout. Threaded through go-oidc via
-// [oidc.ClientContext].
+// WithHTTPClient overrides the http.Client used for discovery, token,
+// refresh, userinfo and JWKS requests, threaded through go-oidc via
+// [oidc.ClientContext]. Its transport is used as it is; a client without
+// one gets the module's bounded shared transport (dial and TLS handshake
+// timeouts, idle limits, proxy from the environment) and keeps its own
+// Timeout, CheckRedirect and Jar. An egress guard (an SSRF allowlist) is
+// the injected client's transport. Default: a 10-second timeout on the
+// bounded shared transport.
 func WithHTTPClient(c *http.Client) Option {
 	if c == nil {
 		panic("oauth2: WithHTTPClient requires non-nil client")
@@ -242,9 +247,7 @@ func NewClient(ctx context.Context, cfg Config, opts ...Option) (*Client, error)
 	if c.logger == nil {
 		c.logger = slog.Default()
 	}
-	if c.httpClient == nil {
-		c.httpClient = defaultHTTPClient()
-	}
+	c.httpClient = boundedClient(c.httpClient)
 	if err := c.discover(ctx, cfg.Issuer); err != nil {
 		return nil, err
 	}

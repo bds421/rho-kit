@@ -63,8 +63,11 @@ type cachedProvider struct {
 type FlowOption func(*Flow)
 
 // WithFlowHTTPClient sets the client for discovery, JWKS and token calls,
-// for example one whose dialer refuses private addresses. Default: a
-// client with a 10-second timeout.
+// for example one whose dialer refuses private addresses (the egress guard
+// is the injected client's transport). A client without a transport gets
+// the module's bounded shared transport (dial and TLS handshake timeouts,
+// idle limits, proxy from the environment) and keeps its own Timeout,
+// CheckRedirect and Jar. Default: a 10-second timeout on that transport.
 func WithFlowHTTPClient(c *http.Client) FlowOption { return func(f *Flow) { f.httpClient = c } }
 
 // WithFlowStateTTL bounds how long a started sign-in may take (default 10
@@ -119,9 +122,7 @@ func NewFlow(state StateStore, opts ...FlowOption) (*Flow, error) {
 			f.replay = NewMemoryReplayCache()
 		}
 	}
-	if f.httpClient == nil {
-		f.httpClient = defaultHTTPClient()
-	}
+	f.httpClient = boundedClient(f.httpClient)
 	if f.keyRefetch <= 0 {
 		return nil, errors.New("oauth2: the key refetch interval must be positive")
 	}
