@@ -2,8 +2,9 @@
 
 ## v2.78.0 — Unreleased
 
-Breaking for callers that nest `Pool.InTx`: a nested call runs in a
-savepoint (below).
+Breaking for callers that nest `Pool.InTx` or call `Inbox.Process` inside
+a transaction (both run in a savepoint), and for code that counts on a
+refusal audited inside `InTx` being written before `LogE` returns (below).
 
 ### infra/sqldb/pgx
 
@@ -38,6 +39,39 @@ savepoint (below).
 - **change: `Pool.Notify` takes its own connection → inside `InTx` runs
   in the context's transaction.** PostgreSQL delivers the notification
   when the transaction commits and drops it on a rollback.
+- **feature: `AfterEnd(ctx, fn)` runs work right after the outermost
+  transaction ends.** On commit and on rollback alike, once the
+  connection is back in the pool, in the order queued. For work that must
+  survive a rollback without a second connection while the transaction
+  holds one. Its error is returned by the outermost `InTx`, joined with
+  the transaction's own; a crash between the end and `fn` loses `fn`'s
+  work.
+- **feature: `RunInTx(ctx, begin, fn)` is `InTx` for code that begins the
+  outermost transaction itself.** `Pool.InTx` is built on it.
+
+### observability/auditlog, observability/auditlog/postgres
+
+- **change: inside `Pool.InTx`, a denied or failed event appends on a
+  second connection at once → right after the outermost transaction
+  ends.** The Postgres store implements the new `auditlog.AfterEnder`
+  through `pgxbackend.AfterEnd`: the entry is appended on commit and on
+  rollback alike, so it still survives a rolled-back change, but auditing
+  no longer holds one connection while waiting for another, and a refusal
+  logged after a joined success entry no longer fails with
+  `ErrChainHeld`. `LogE` returns nil for a queued event; a failed append
+  is logged, counted as a drop and returned by that `InTx`. A crash
+  between the end of the transaction and the append loses the entry. The
+  event keeps the time it was logged; the chain holds the order of the
+  appends and verifies. Outside `InTx` nothing changes.
+
+### infra/outbox/postgres, infra/inbox/postgres
+
+- **change: `Inbox.Process` / `ProcessInTx` inside a caller's
+  transaction join it → run in a savepoint of it.** A handler error now
+  rolls back the claim with the handler's writes, so a caller that goes
+  on keeps no receipt for work that did not happen. An owned transaction
+  for a duplicate delivery now commits (it wrote nothing) instead of
+  rolling back.
 
 ## v2.77.0 — 2026-12-06
 

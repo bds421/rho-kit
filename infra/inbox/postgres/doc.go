@@ -3,10 +3,11 @@
 //
 // Process claims a (consumer, message ID) pair, executes a callback, and
 // commits the claim with the callback's local effects. When the context already
-// carries an outbox/postgres transaction, Process joins it; otherwise it owns a
-// new transaction. The callback receives a context carrying the same pgx.Tx,
-// so an outbox Writer configured with outbox/postgres.RequireTx can enqueue
-// downstream work atomically.
+// carries a transaction, Process runs in a savepoint of it, as a nested
+// infra/sqldb/pgx Pool.InTx does; otherwise it owns a new transaction. The
+// callback receives a context carrying that transaction, so an outbox Writer
+// configured with outbox/postgres.RequireTx can enqueue downstream work
+// atomically.
 //
 // A duplicate is a successful Result with Duplicate set and never executes the
 // callback. A callback error rolls back the new claim, permitting broker

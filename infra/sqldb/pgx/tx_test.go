@@ -188,3 +188,68 @@ func TestInTx_RejectsInvalidUse(t *testing.T) {
 	require.Error(t, (&Pool{}).InTx(context.Background(), nil))
 	require.Error(t, (&Pool{}).InTx(context.Background(), func(context.Context) error { return nil }))
 }
+
+func TestAfterEnd_RunsAfterTheOutermostTransactionEnds(t *testing.T) {
+	tx := &fakeTx{}
+	p := &Pool{}
+	var ran []string
+	queue := func(ctx context.Context, name string, err error) {
+		require.True(t, AfterEnd(ctx, func(ctx context.Context) error {
+			_, inTx := TxFromContext(ctx)
+			assert.False(t, inTx, "runs outside the transaction")
+			assert.Equal(t, 1, tx.commits+tx.rollbacks, "after the transaction ended")
+			ran = append(ran, name)
+			return err
+		}))
+	}
+	require.NoError(t, runInTx(context.Background(), nil, beginWith(tx), func(ctx context.Context) error {
+		queue(ctx, "outer", nil)
+		return p.InTx(ctx, func(ctx context.Context) error {
+			queue(ctx, "nested", nil)
+			assert.Empty(t, ran, "not when the savepoint is released")
+			return nil
+		})
+	}))
+	assert.Equal(t, []string{"outer", "nested"}, ran)
+	assert.Equal(t, 1, tx.commits)
+}
+
+func TestAfterEnd_RunsOnRollbackAndReportsItsError(t *testing.T) {
+	boom, late := errors.New("boom"), errors.New("late")
+	tx := &fakeTx{}
+	ran := false
+	err := runInTx(context.Background(), nil, beginWith(tx), func(ctx context.Context) error {
+		require.True(t, AfterEnd(ctx, func(context.Context) error { ran = true; return late }))
+		return boom
+	})
+	require.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, late)
+	assert.True(t, ran)
+	assert.Equal(t, 1, tx.rollbacks)
+
+	ran = false
+	assert.Panics(t, func() {
+		_ = runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+			AfterEnd(ctx, func(context.Context) error { ran = true; return nil })
+			panic("kaboom")
+		})
+	})
+	assert.True(t, ran, "also before a panic is re-raised")
+}
+
+func TestAfterEnd_RefusesWithoutAnOwnedTransaction(t *testing.T) {
+	fn := func(context.Context) error { return nil }
+	assert.False(t, AfterEnd(context.Background(), fn), "no transaction")
+	ext := WithTx(context.Background(), &fakeTx{})
+	assert.False(t, AfterEnd(ext, fn), "a transaction from WithTx has no owner here")
+	require.NoError(t, (&Pool{}).InTx(ext, func(ctx context.Context) error {
+		assert.False(t, AfterEnd(ctx, fn), "nor a savepoint of it")
+		return nil
+	}))
+	var kept context.Context
+	require.NoError(t, runInTx(context.Background(), nil, beginWith(&fakeTx{}), func(ctx context.Context) error {
+		kept = ctx
+		return nil
+	}))
+	assert.False(t, AfterEnd(kept, fn), "an ended transaction")
+}

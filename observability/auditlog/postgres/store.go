@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	pgxbackend "github.com/bds421/rho-kit/infra/sqldb/pgx/v2"
 	"github.com/bds421/rho-kit/observability/v2/auditlog"
 )
 
@@ -557,4 +558,14 @@ func signedBytes(metadata json.RawMessage) []byte {
 		return []byte{}
 	}
 	return metadata
+}
+
+// AfterEnd implements [auditlog.AfterEnder] over infra/sqldb/pgx: inside
+// pgx.Pool.InTx, a refusal or failure is appended right after the
+// outermost transaction ends, on the connection it released, instead of
+// on a second connection while it holds one. A failed append is returned
+// by that InTx. Outside such a transaction it returns false and the event
+// is appended at once, as before.
+func (s *Store) AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
+	return pgxbackend.AfterEnd(ctx, fn)
 }

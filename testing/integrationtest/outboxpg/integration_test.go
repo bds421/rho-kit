@@ -728,11 +728,13 @@ func TestInboxProcessInTx_CallerRollbackLeavesNoReceipt(t *testing.T) {
 
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
 	txCtx := outboxpg.WithTx(ctx, tx)
 	result, err := inbox.ProcessInTx(txCtx, "orders.billing", "delivery-caller-rollback", func(handlerCtx context.Context) error {
+		// A savepoint of the caller's transaction, on its connection.
 		handlerTx, ok := outboxpg.TxFromContext(handlerCtx)
-		if !ok || handlerTx != tx {
-			return errors.New("handler did not receive caller transaction")
+		if !ok || handlerTx.Conn() != tx.Conn() {
+			return errors.New("handler did not run in the caller's transaction")
 		}
 		_, err := handlerTx.Exec(handlerCtx, `INSERT INTO caller_tx_projection (id) VALUES ('order-3')`)
 		return err

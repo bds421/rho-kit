@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/bds421/rho-kit/core/v2/redact"
+	pgxbackend "github.com/bds421/rho-kit/infra/sqldb/pgx/v2"
 	"github.com/bds421/rho-kit/observability/v2/health"
 )
 
@@ -82,10 +83,12 @@ func NewInbox(p *pgxpool.Pool, opts ...InboxOption) *Inbox {
 
 func newInboxWithPool(p inboxPool) *Inbox { return &Inbox{pool: p, metrics: NewInboxMetrics()} }
 
-// Process atomically records a delivery and runs handler. It joins an existing
-// outbox/postgres transaction when one is present; in that mode the caller owns
-// commit/rollback. Otherwise Process owns a transaction and commits only after
-// the handler succeeds.
+// Process atomically records a delivery and runs handler, through
+// infra/sqldb/pgx.RunInTx. When ctx already carries a transaction, the claim
+// and handler run in a savepoint of it: a handler error rolls back both and
+// returns the error, so a caller that goes on keeps no claim for work that
+// did not happen, and the caller commits or rolls back the rest. Otherwise
+// Process owns a transaction and commits only after the handler succeeds.
 func (s *Inbox) Process(ctx context.Context, consumer, messageID string, handler InboxHandler) (InboxResult, error) {
 	if err := s.ready(); err != nil {
 		return InboxResult{}, err
@@ -93,40 +96,41 @@ func (s *Inbox) Process(ctx context.Context, consumer, messageID string, handler
 	if err := validate(consumer, messageID, handler); err != nil {
 		return InboxResult{}, err
 	}
-	if tx, ok := TxFromContext(ctx); ok {
-		return s.processInTx(ctx, tx, consumer, messageID, handler)
-	}
 	if ctx == nil {
 		return InboxResult{}, errors.New("outbox/postgres: inbox context must not be nil")
 	}
 	if err := ctx.Err(); err != nil {
 		return InboxResult{}, err
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return InboxResult{}, redact.WrapError("outbox/postgres: inbox begin transaction", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback(context.WithoutCancel(ctx))
-		}
-	}()
-	result, err := s.processInTx(WithTx(ctx, tx), tx, consumer, messageID, handler)
-	if err != nil {
+	return s.process(ctx, consumer, messageID, handler)
+}
+
+// process runs the claim and handler in a transaction of its own, or in a
+// savepoint of ctx's. Metrics count only the transactions it owns, whose
+// outcome it knows.
+func (s *Inbox) process(ctx context.Context, consumer, messageID string, handler InboxHandler) (InboxResult, error) {
+	_, joined := TxFromContext(ctx)
+	var result InboxResult
+	err := pgxbackend.RunInTx(ctx, func(ctx context.Context) (pgx.Tx, error) {
+		return s.pool.BeginTx(ctx, pgx.TxOptions{})
+	}, func(ctx context.Context) error {
+		tx, _ := TxFromContext(ctx)
+		var err error
+		result, err = s.processInTx(ctx, tx, consumer, messageID, handler)
+		return err
+	})
+	switch {
+	case joined:
+	case err != nil:
 		s.metrics.failure()
-		return result, err
-	}
-	if result.Duplicate {
+	case result.Duplicate:
 		s.metrics.duplicate()
-		return result, err
+	default:
+		s.metrics.processed()
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.metrics.failure()
-		return InboxResult{}, redact.WrapError("outbox/postgres: inbox commit transaction", err)
+	if err != nil {
+		return InboxResult{}, err
 	}
-	committed = true
-	s.metrics.processed()
 	return result, nil
 }
 
@@ -150,9 +154,9 @@ func (s *Inbox) HealthCheck() health.DependencyCheck {
 	}
 }
 
-// ProcessInTx requires a context carrying a pgx transaction installed with
-// outbox/postgres.WithTx. It does not commit or roll back; it is for callers
-// that already own a wider business transaction.
+// ProcessInTx is [Inbox.Process] for callers that already own a wider
+// business transaction: it requires ctx to carry one ([ErrNoTx] otherwise)
+// and runs in a savepoint of it, never committing the caller's transaction.
 func (s *Inbox) ProcessInTx(ctx context.Context, consumer, messageID string, handler InboxHandler) (InboxResult, error) {
 	if err := s.ready(); err != nil {
 		return InboxResult{}, err
@@ -160,11 +164,10 @@ func (s *Inbox) ProcessInTx(ctx context.Context, consumer, messageID string, han
 	if err := validate(consumer, messageID, handler); err != nil {
 		return InboxResult{}, err
 	}
-	tx, ok := TxFromContext(ctx)
-	if !ok {
+	if _, ok := TxFromContext(ctx); !ok {
 		return InboxResult{}, ErrNoTx
 	}
-	return s.processInTx(ctx, tx, consumer, messageID, handler)
+	return s.process(ctx, consumer, messageID, handler)
 }
 
 func (s *Inbox) processInTx(ctx context.Context, tx pgx.Tx, consumer, messageID string, handler InboxHandler) (InboxResult, error) {

@@ -264,6 +264,18 @@ pool once enough callers do it at once.
   context key, so an outbox write inside `InTx` is part of the business
   transaction. `Pool.Notify` inside `InTx` runs in the transaction and is
   delivered on commit.
+- `pgxbackend.RunInTx(ctx, begin, fn)` is `InTx` for code that begins the
+  outermost transaction itself (`pgx.TxOptions`, an interface over a pool);
+  `infra/outbox/postgres`'s inbox uses it, so `Process` inside a caller's
+  transaction runs in a savepoint too.
+- `pgxbackend.AfterEnd(ctx, fn)` queues `fn` to run right after the
+  outermost transaction ends, on commit and on rollback alike, once its
+  connection is back in the pool. Use it for work that must survive a
+  rollback without taking a second connection while the transaction holds
+  one; `observability/auditlog/postgres` appends refusals and failures this
+  way. `fn`'s error is returned by the outermost `InTx`, joined with the
+  transaction's own. A crash between the end and `fn` loses `fn`'s work. It
+  returns false outside an `InTx` transaction (none, or one from `WithTx`).
 - A ctx kept past its transaction (a goroutine started inside `fn`) fails
   with `ErrTxDone` (also `errors.Is(err, pgx.ErrTxClosed)`) in `InTx` and on
   every `Querier` call. A transaction is not safe for concurrent use: a

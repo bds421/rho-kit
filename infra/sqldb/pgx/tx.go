@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -49,6 +50,60 @@ type txState struct {
 	ended atomic.Bool
 	// nested is set while a nested InTx runs a savepoint on tx.
 	nested atomic.Bool
+	// owned marks a transaction InTx began and ends (not one from WithTx).
+	owned bool
+
+	mu       sync.Mutex
+	afterEnd []func(context.Context) error // AfterEnd, on the outermost state
+}
+
+// root returns the outermost transaction s is nested in.
+func (s *txState) root() *txState {
+	for s.parent != nil {
+		s = s.parent
+	}
+	return s
+}
+
+// AfterEnd queues fn to run right after the outermost transaction ctx
+// carries ends, on commit and on rollback alike, once its connection is
+// back in the pool. fn gets a ctx without the transaction that is not
+// canceled with the caller's. Use it for work that must not join the
+// transaction and must not take a second connection while it is open,
+// such as an audit entry that has to survive a rollback. Queued functions
+// run in order; their errors are returned by the outermost [Pool.InTx],
+// joined with the transaction's own. A crash between the end of the
+// transaction and fn loses fn's work.
+//
+// AfterEnd returns false, and queues nothing, when ctx carries no
+// transaction begun by [Pool.InTx] (none, one from [WithTx], or one that
+// has ended); the caller then does the work itself.
+func AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
+	s, ok := stateFrom(ctx)
+	if !ok || fn == nil || s.active() != nil {
+		return false
+	}
+	r := s.root()
+	if !r.owned {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.afterEnd = append(r.afterEnd, fn)
+	return true
+}
+
+// runAfterEnd runs the functions AfterEnd queued on s.
+func (s *txState) runAfterEnd(ctx context.Context) error {
+	s.mu.Lock()
+	fns := s.afterEnd
+	s.afterEnd = nil
+	s.mu.Unlock()
+	var errs []error
+	for _, fn := range fns {
+		errs = append(errs, fn(context.WithoutCancel(ctx)))
+	}
+	return errors.Join(errs...)
 }
 
 // active returns ErrTxDone when s or a transaction it is nested in ended.
@@ -129,18 +184,29 @@ func (p *Pool) Querier(ctx context.Context) Querier {
 // A goroutine started inside fn must not use fn's ctx for queries while fn
 // still does, and not after fn returns.
 func (p *Pool) InTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if _, nested := stateFrom(ctx); !nested && (p == nil || p.pool == nil) {
+		return errors.New("pgx: InTx on a closed or uninitialised pool")
+	}
+	return RunInTx(ctx, func(ctx context.Context) (pgx.Tx, error) {
+		return p.pool.Begin(ctx)
+	}, fn)
+}
+
+// RunInTx is [Pool.InTx] for code that begins the outermost transaction
+// itself, for example with pgx.TxOptions or through an interface over a
+// pool: begin runs only when ctx carries no transaction, and everything
+// else (savepoints, [ErrTxDone], [AfterEnd]) is the same.
+func RunInTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), fn func(ctx context.Context) error) error {
 	if fn == nil {
 		return errors.New("pgx: InTx requires a non-nil function")
 	}
 	if outer, ok := stateFrom(ctx); ok {
 		return runNested(ctx, outer, fn)
 	}
-	if p == nil || p.pool == nil {
-		return errors.New("pgx: InTx on a closed or uninitialised pool")
+	if begin == nil {
+		return errors.New("pgx: RunInTx requires a begin function")
 	}
-	return runInTx(ctx, nil, func(ctx context.Context) (pgx.Tx, error) {
-		return p.pool.Begin(ctx)
-	}, fn)
+	return runInTx(ctx, nil, begin, fn)
 }
 
 // runNested runs fn in a savepoint of outer.
@@ -162,21 +228,27 @@ func runInTx(ctx context.Context, parent *txState, begin func(context.Context) (
 	if err != nil {
 		return redact.WrapError("pgx: begin transaction", err)
 	}
-	state := &txState{tx: tx, parent: parent}
+	state := &txState{tx: tx, parent: parent, owned: parent == nil}
 	committed := false
 	defer func() {
 		state.ended.Store(true)
-		if committed {
-			return
+		var rbErr error
+		if !committed {
+			// Roll back even when ctx was canceled, so the connection is
+			// released in a clean state.
+			rbErr = tx.Rollback(context.WithoutCancel(ctx))
 		}
-		// Roll back even when ctx was canceled, so the connection is
-		// released in a clean state.
-		rbErr := tx.Rollback(context.WithoutCancel(ctx))
+		// Queued work runs once the connection is back in the pool, also
+		// before a panic is re-raised.
+		afterErr := state.runAfterEnd(ctx)
 		if r := recover(); r != nil {
 			panic(r)
 		}
 		if rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
 			err = errors.Join(err, redact.WrapError("pgx: rollback transaction", rbErr))
+		}
+		if afterErr != nil {
+			err = errors.Join(err, afterErr)
 		}
 	}()
 	err = fn(context.WithValue(ctx, txCtxKey{}, state))

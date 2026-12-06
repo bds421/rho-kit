@@ -18,11 +18,17 @@ type fakeTx struct {
 	insertRows int64
 	commit     bool
 	rollback   bool
+	savepoints []*fakeTx
 }
 
-func (f *fakeTx) Begin(context.Context) (pgx.Tx, error) { return f, nil }
-func (f *fakeTx) Commit(context.Context) error          { f.commit = true; return nil }
-func (f *fakeTx) Rollback(context.Context) error        { f.rollback = true; return nil }
+// Begin opens a savepoint.
+func (f *fakeTx) Begin(context.Context) (pgx.Tx, error) {
+	sp := &fakeTx{insertRows: f.insertRows}
+	f.savepoints = append(f.savepoints, sp)
+	return sp, nil
+}
+func (f *fakeTx) Commit(context.Context) error   { f.commit = true; return nil }
+func (f *fakeTx) Rollback(context.Context) error { f.rollback = true; return nil }
 func (f *fakeTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
 	return 0, nil
 }
@@ -130,8 +136,7 @@ func TestProcess_DuplicateSkipsHandler(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.Duplicate)
 	assert.False(t, called)
-	assert.False(t, tx.commit, "duplicate makes no local state change")
-	assert.True(t, tx.rollback, "owned duplicate transaction is safely closed")
+	assert.True(t, tx.commit, "the owned transaction ends; the claim wrote nothing")
 }
 
 func TestProcess_HandlerFailureRollsBackClaim(t *testing.T) {
@@ -144,15 +149,24 @@ func TestProcess_HandlerFailureRollsBackClaim(t *testing.T) {
 	assert.True(t, tx.rollback)
 }
 
-func TestProcessInTx_UsesCallerTransactionAndLeavesCommitToCaller(t *testing.T) {
+func TestProcessInTx_RunsInASavepointAndLeavesCommitToCaller(t *testing.T) {
 	tx := &fakeTx{insertRows: 1}
 	store := newInboxWithPool(&fakePool{tx: tx})
 	ctx := WithTx(context.Background(), tx)
 	result, err := store.ProcessInTx(ctx, "orders.billing", "msg-1", func(context.Context) error { return nil })
 	require.NoError(t, err)
 	assert.False(t, result.Duplicate)
+	require.Len(t, tx.savepoints, 1)
+	assert.True(t, tx.savepoints[0].commit, "the savepoint is released")
 	assert.False(t, tx.commit)
 	assert.False(t, tx.rollback)
+
+	want := errors.New("domain rejected")
+	_, err = store.Process(ctx, "orders.billing", "msg-2", func(context.Context) error { return want })
+	require.ErrorIs(t, err, want)
+	require.Len(t, tx.savepoints, 2)
+	assert.True(t, tx.savepoints[1].rollback, "a handler error undoes the claim with the handler's work")
+	assert.False(t, tx.rollback, "and leaves the caller's transaction to the caller")
 }
 
 func TestProcessInTx_RejectsMissingTransaction(t *testing.T) {

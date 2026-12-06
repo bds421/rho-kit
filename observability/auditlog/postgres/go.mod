@@ -3,6 +3,7 @@ module github.com/bds421/rho-kit/observability/auditlog/postgres/v2
 go 1.27.4
 
 require (
+	github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.77.0
 	github.com/bds421/rho-kit/observability/v2 v2.77.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/stretchr/testify v1.12.1

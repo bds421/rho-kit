@@ -517,25 +517,50 @@ func (l *Logger) Log(ctx context.Context, event Event) {
 //
 // A success event appends inside the transaction [Join] put into ctx, when
 // the Store supports it; any other status appends on its own, so a change
-// that rolls back still leaves its refusal or failure on record. Once a
-// joined append took the chain lock, such an event from that ctx fails at
-// once with [ErrChainHeld] rather than wait for the lock.
+// that rolls back still leaves its refusal or failure on record. When ctx
+// carries a transaction and the Store is an [AfterEnder], such an event is
+// queued and appended right after that transaction ends, on commit and on
+// rollback alike, so it takes no second connection while the transaction
+// holds one; LogE then returns nil, and a failed append is logged, counted
+// as a drop and returned by the call that ends the transaction. A crash
+// between the end of the transaction and the append loses the entry.
+// Otherwise, once a joined append took the chain lock, such an event from
+// that ctx fails at once with [ErrChainHeld] rather than wait for the lock.
 func (l *Logger) LogE(ctx context.Context, event Event) error {
 	if l.closed.Load() {
 		return ErrLoggerClosed
+	}
+	if event.Action == RotationAction {
+		return fmt.Errorf("%w: action %q is reserved for rotation markers", ErrInvalidEvent, RotationAction)
+	}
+	if event.Status != StatusSuccess {
+		if ender, ok := l.store.(AfterEnder); ok {
+			prepared, err := l.prepareEvent(ctx, event)
+			if err != nil {
+				return err
+			}
+			if ender.AfterEnd(ctx, func(ctx context.Context) error {
+				return l.appendPrepared(withoutJoin(ctx), prepared)
+			}) {
+				return nil
+			}
+		}
 	}
 	ctx, err := detached(ctx, event)
 	if err != nil {
 		return l.reportAppend(ctx, event, err)
 	}
-	if event.Action == RotationAction {
-		return fmt.Errorf("%w: action %q is reserved for rotation markers", ErrInvalidEvent, RotationAction)
-	}
 	event, err = l.prepareEvent(ctx, event)
 	if err != nil {
 		return err
 	}
-	err = l.appendSealed(ctx, event, false)
+	return l.appendPrepared(ctx, event)
+}
+
+// appendPrepared appends a prepared event, recording a rotation marker
+// first when the chain key is due to rotate.
+func (l *Logger) appendPrepared(ctx context.Context, event Event) error {
+	err := l.appendSealed(ctx, event, false)
 	for attempt := 1; errors.Is(err, errRotationDue) && attempt < maxRotationAttempts; attempt++ {
 		var marker Event
 		if marker, err = l.prepareEvent(ctx, l.rotationMarker()); err == nil {

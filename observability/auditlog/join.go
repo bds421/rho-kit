@@ -62,5 +62,23 @@ func detached(ctx context.Context, event Event) (context.Context, error) {
 	if j.held.Load() {
 		return ctx, ErrChainHeld
 	}
-	return context.WithValue(ctx, joinKey{}, (*joined)(nil)), nil
+	return withoutJoin(ctx), nil
+}
+
+// withoutJoin is ctx without a joined transaction.
+func withoutJoin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, joinKey{}, (*joined)(nil))
+}
+
+// AfterEnder is implemented by a Store whose transactions travel in the
+// context (auditlog/postgres). [Logger.LogE] hands it an event that must
+// not join ctx's transaction (any but success), so the Store appends it
+// right after that transaction ends instead of on a second connection
+// while the transaction holds one.
+type AfterEnder interface {
+	// AfterEnd queues fn to run right after the transaction ctx carries
+	// ends, on commit and on rollback alike, with a ctx outside it, and
+	// reports fn's error to whoever ends the transaction. It returns false,
+	// queuing nothing, when ctx carries no transaction it can wait for.
+	AfterEnd(ctx context.Context, fn func(context.Context) error) bool
 }

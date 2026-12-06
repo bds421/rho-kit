@@ -540,9 +540,12 @@ if result.Duplicate {
 return nil // ACK only after this successful return
 ```
 
-For a caller-owned wider transaction, put its `pgx.Tx` in the context with
-`outboxpostgres.WithTx` and call `ProcessInTx`; the caller then commits or
-rolls back. Run `PruneBefore` as a scheduled retention task and monitor the
+Inside a caller's wider transaction (ctx from `infra/sqldb/pgx`
+`Pool.InTx`, or a `pgx.Tx` put in with `outboxpostgres.WithTx`), `Process`
+and `ProcessInTx` run the claim and the handler in a savepoint of it, like
+any nested `InTx`: a handler error rolls back both, so a caller that goes on
+keeps no claim for work that did not happen, and the caller commits or rolls
+back the rest. `ProcessInTx` refuses a ctx without a transaction. Run `PruneBefore` as a scheduled retention task and monitor the
 retained receipt count. `Inbox.HealthCheck()` is critical readiness because a
 consumer must not ACK without durable receipts; the default Prometheus metrics
 are `inbox_processed_total`, `inbox_duplicates_total`, and
