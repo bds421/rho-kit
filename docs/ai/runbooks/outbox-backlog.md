@@ -71,7 +71,10 @@ outbox table is growing toward bloat.
 - Keep `WithRetention` short (default 10 minutes). The kit's migration
   vacuums `outbox_entries` after a fixed count of dead rows; check
   `pg_stat_user_tables.n_dead_tup` and `last_autovacuum` for the table
-  when claims slow down after a backlog episode.
+  when claims slow down after a backlog episode. The migration also
+  turns off the vacuum cost delay for the table, so the vacuum after a
+  drained outage backlog runs unthrottled; expect a burst of disk I/O
+  on the database right after the drain.
 
 ## Related metrics / queries
 

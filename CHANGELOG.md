@@ -2,6 +2,11 @@
 
 ## v2.80.0 — 2026-12-06
 
+Breaking for own `outbox.PendingResetter` implementations (`ResetPending`
+takes a `notBefore` time) and for anyone relying on published outbox
+entries being kept 7 days (the default is now 10 minutes; set
+`WithRetention` to keep them longer).
+
 ### infra/outbox
 
 - **feat: `WithPublishKey(key)` publishes a batch by key.** Each key's
@@ -13,8 +18,14 @@
   earlier than the failed entry's retry, and entries of the key claimed
   before then are held back the same way; other keys go on. An entry that
   fails for good holds back its key only for that batch. Shutdown, the
-  heartbeat, the per-row mark and the drain work as before. The order
-  holds per relay, not across replicas. The store must implement
+  heartbeat, the per-row mark and the drain work as before. The order per
+  key holds within one running relay, across its batches and retries. The
+  hold lives in the relay's memory: entries of a key claimed after a
+  restart can overtake an earlier entry still waiting for its retry, and
+  replicas share no holds; a consumer that needs a strict order across
+  restarts and replicas orders by its own sequence. A shutdown that ends a
+  failing publish still keeps the rest of its key due no earlier than the
+  retry. The store must implement
   `PendingResetter`; `NewRelay` panics otherwise. Without a key function
   the relay publishes as before.
 - **breaking: published entries are kept for 10 minutes by default, not 7

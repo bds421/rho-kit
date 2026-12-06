@@ -11,7 +11,9 @@
 -- each leave one) vacuums the table whatever its size, and analyze keeps
 -- the planner's picture of the pending set as current. Without a cost
 -- delay a run on this small table ends in one go instead of sleeping
--- between pages while the dead entries pile up.
+-- between pages while the dead entries pile up. The same holds after an
+-- outage backlog: the vacuum that follows its drain runs unthrottled too,
+-- with the I/O that takes from other queries on the database.
 ALTER TABLE outbox_entries SET (
     autovacuum_vacuum_scale_factor = 0,
     autovacuum_vacuum_threshold = 1000,

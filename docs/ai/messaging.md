@@ -442,8 +442,11 @@ First attempts go out in claim order per relay; a retry goes out when it is due,
 after the rows that followed it. `WithPublishKey` splits each batch by key: a
 key's rows go out one after another, up to `WithMaxConcurrentPublishes` keys at
 once, and a failed row holds back the rest of its key until its retry. That
-order holds per relay; across replicas a consumer that needs order per key
-orders by its own key (package doc, "Delivery and ordering").
+order holds within one running relay, across its batches and retries. The hold
+lives in the relay's memory: rows of a key claimed after a restart can overtake
+an earlier row still waiting for its retry, and replicas share no holds. A
+consumer that needs a strict order across restarts and replicas orders by its
+own sequence (package doc, "Delivery and ordering").
 
 Published rows are kept for 10 minutes by default (`WithRetention`). The kit's
 migration vacuums `outbox_entries` after a fixed count of dead rows; a long

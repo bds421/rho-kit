@@ -295,16 +295,18 @@ func TestRelay_PublishKeyPermanentFailureHoldsOnlyTheBatch(t *testing.T) {
 	})
 }
 
-// TestRelay_PublishKeyShutdownMidBatch: shutdown while one key is in flight
-// marks what went out, and returns the rest of every key to pending, due at
-// once, with nothing published twice.
+// TestRelay_PublishKeyShutdownMidBatch: shutdown while keys are in flight
+// marks what went out and returns the rest to pending, with nothing
+// published twice. b-0 fails as the shutdown ends its publish: the rest of
+// key b stays due no earlier than b-0's retry, so the relay started next
+// publishes b-0 before b-1.
 func TestRelay_PublishKeyShutdownMidBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &resetterStore{}
 		ids := seedKeyed(t, store, "a", "a", "b", "b", "c")
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		pub := &shutdownPublisher{cancel: cancel}
+		pub := &shutdownPublisher{cancel: cancel, bEntered: make(chan struct{})}
 		relay := outbox.NewRelay(store, pub, quietLogger(),
 			outbox.WithPollInterval(time.Hour),
 			outbox.WithMaxConcurrentPublishes(2),
@@ -324,25 +326,51 @@ func TestRelay_PublishKeyShutdownMidBatch(t *testing.T) {
 				continue
 			}
 			assert.Equal(t, outbox.StatusPending, e.Status, m)
+			if m == "b-1" {
+				require.NotNil(t, e.NextRetryAt, m)
+				assert.True(t, e.NextRetryAt.After(time.Now()), "b-1 waits for b-0's retry")
+				continue
+			}
 			assert.Nil(t, e.NextRetryAt, m)
 		}
+
+		next := &scriptedPublisher{}
+		restarted := outbox.NewRelay(store, next, quietLogger(),
+			outbox.WithPollInterval(time.Hour),
+			outbox.WithMaxConcurrentPublishes(2),
+			outbox.WithPublishKey(byRoutingKey),
+		)
+		stop := startRelay(t, restarted)
+		defer stop()
+		synctest.Wait()
+		published, _ = next.snapshot()
+		assert.ElementsMatch(t, []string{"a-1", "b-0", "c-0"}, published)
+		held, _ := store.findByID(uuid.MustParse(ids["b-1"]))
+		time.Sleep(time.Until(*held.NextRetryAt) + time.Millisecond) // fake time
+		restarted.Wake()
+		synctest.Wait()
+		published, _ = next.snapshot()
+		assert.Equal(t, []string{"b-0", "b-1"}, keyOrder(published, "b"))
 	})
 }
 
-// shutdownPublisher publishes a-0, then shuts the relay down; b-0, in
-// flight on the other worker, ends with the shutdown.
+// shutdownPublisher publishes a-0 once b-0 is in flight on the other
+// worker, then shuts the relay down; b-0 ends with the shutdown.
 type shutdownPublisher struct {
 	scriptedPublisher
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
+	bEntered chan struct{}
 }
 
 func (p *shutdownPublisher) Publish(ctx context.Context, entry outbox.Entry) error {
 	switch entry.MessageID {
 	case "a-0":
+		<-p.bEntered
 		err := p.scriptedPublisher.Publish(ctx, entry)
 		p.cancel()
 		return err
 	case "b-0":
+		close(p.bEntered)
 		<-ctx.Done()
 		return errors.Join(errors.New("broker gone"), ctx.Err())
 	}

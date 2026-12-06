@@ -77,11 +77,14 @@
 // out one after another in claim order, and up to n keys go out at once. The
 // next batch is claimed when every key is done. Unlike the serial path, a
 // failed entry holds back the rest of its key until its retry (the other
-// keys go on), so a key's entries go out in their order even after a
-// failure; an entry that fails for good holds back its key only for that
-// batch. Across replicas there is still no order: a consumer that needs one
-// in every configuration orders by its own key (for example a sequence in
-// the payload) or treats a message as a hint to re-read.
+// keys go on); an entry that fails for good holds back its key only for
+// that batch. The order per key holds within one running relay, across its
+// batches and retries. The hold on entries not yet claimed lives in the
+// relay's memory: entries of a key claimed after a restart can overtake an
+// earlier entry still waiting for its retry, and replicas share no holds.
+// A consumer that needs a strict order across restarts and replicas orders
+// by its own sequence (for example in the payload) or treats a message as a
+// hint to re-read.
 //
 // # Dead-letter
 //

@@ -20,8 +20,13 @@ import (
 // are not affected. An entry that fails for good (after maxAttempts) holds
 // back the rest of its key only for this batch.
 //
-// The order holds for one relay. Relay replicas claim from the same table
-// independently, so a key's entries can go out of order across replicas.
+// The order per key holds within one running relay, across its batches and
+// retries. The hold on entries not yet claimed lives in that relay's memory
+// only: after a restart, entries of a key claimed then can overtake an
+// earlier entry still waiting for its retry, and relay replicas neither
+// share holds nor order their claims among each other. A consumer that
+// needs a strict order across restarts and replicas orders by its own
+// sequence.
 //
 // key runs on the poll goroutine and must be cheap; entries with the same
 // key share an order. The store must implement [PendingResetter]; NewRelay
@@ -105,6 +110,7 @@ func (r *Relay) publishByKey(ctx context.Context, entries []Entry, heartbeat *ba
 	}
 	keys, groups := r.groupByKey(entries)
 	now := time.Now()
+	r.dropDueHolds(now)
 
 	work := make(chan []Entry)
 	var wg sync.WaitGroup
@@ -118,7 +124,7 @@ func (r *Relay) publishByKey(ctx context.Context, entries []Entry, heartbeat *ba
 	for _, k := range keys {
 		group := groups[k]
 		if h, ok := r.keyHolds[k]; ok {
-			if r.holdLifted(h, group, now) {
+			if claimsFailed(h, group) {
 				delete(r.keyHolds, k)
 			} else {
 				batch.hold(h.until, group)
@@ -142,13 +148,21 @@ func (r *Relay) publishByKey(ctx context.Context, entries []Entry, heartbeat *ba
 	return batch
 }
 
-// holdLifted reports whether a key's hold has ended: its failed entry is
-// claimed again (and is the key's first, the others being due no earlier),
-// or it is due, so another relay may have taken it.
-func (r *Relay) holdLifted(h keyHold, group []Entry, now time.Time) bool {
-	if !now.Before(h.until) {
-		return true
+// dropDueHolds forgets the holds whose failed entry is due, so a key that
+// is never claimed again does not stay in keyHolds.
+func (r *Relay) dropDueHolds(now time.Time) {
+	for k, h := range r.keyHolds {
+		if !now.Before(h.until) {
+			delete(r.keyHolds, k)
+		}
 	}
+}
+
+// claimsFailed reports whether group holds the key's failed entry, which
+// ends the hold: it is the key's first, the others being due no earlier. A
+// hold that came due ended already (dropDueHolds), as another relay may
+// have taken the failed entry.
+func claimsFailed(h keyHold, group []Entry) bool {
 	for i := range group {
 		if group[i].ID.String() == h.failedID {
 			return true
@@ -169,11 +183,9 @@ func (r *Relay) publishKeyInOrder(ctx context.Context, group []Entry, heartbeat 
 			batch.publish(group[i].ID.String())
 			continue
 		}
-		if ctx.Err() != nil {
-			// Shutdown cut the publish short: the rest stays claimed for
-			// the shutdown reset, due at once on the next start.
-			return
-		}
+		// Also when shutdown ended the publish: the rest of the key must not
+		// be due before the failed entry on the next start. resetHeld runs
+		// on the shutdown context then.
 		batch.hold(retryAt, group[i+1:])
 		if !retryAt.IsZero() {
 			batch.fail(r.publishKey(group[i]), keyHold{failedID: group[i].ID.String(), until: retryAt})
