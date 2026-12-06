@@ -6,9 +6,11 @@
 // after a position for log shipping, and Query exposes the signed-cursor
 // paginated view used by operator tooling.
 //
-// Inside an infra/sqldb/pgx Pool.InTx, a refusal or failure is appended
-// right after the outermost transaction ends (see [Store.AfterEnd]), so
-// auditing never takes a second connection while a transaction holds one.
+// Inside an infra/sqldb/pgx Pool.InTx, a success event is appended in the
+// transaction right before it commits ([Store.BeforeCommit]), so the chain
+// lock is held only from that append to COMMIT, and a refusal or failure
+// right after it ends ([Store.AfterEnd]), so auditing never takes a second
+// connection while a transaction holds one.
 //
 // The module ships its own embedded [Migrations] so a service can
 // apply the schema with the kit migrate helper without copying SQL.

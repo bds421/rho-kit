@@ -273,18 +273,27 @@ pool once enough callers do it at once.
   outermost transaction itself (`pgx.TxOptions`, an interface over a pool);
   `infra/outbox/postgres`'s inbox uses it, so `Process` inside a caller's
   transaction runs in a savepoint too.
-- `pgxbackend.AfterEnd(ctx, fn)` queues `fn` to run right after the
-  outermost transaction ends, on commit and on rollback alike, once its
-  connection is back in the pool. Use it for work that must survive a
-  rollback without taking a second connection while the transaction holds
-  one; `observability/auditlog/postgres` appends refusals and failures this
-  way. `fn`'s error is returned by the outermost `InTx`, joined with the
-  transaction's own. Each `fn` gets its own deadline,
+- `pgxbackend.BeforeCommit(ctx, fn)` queues `fn` to run in the outermost
+  transaction after `InTx`'s callback returned nil and right before COMMIT,
+  in order, on the transaction's ctx; `fn` may run statements and queue
+  more. Its error rolls the transaction back and is returned by `InTx`. A
+  function queued in a nested `InTx` whose savepoint rolls back is dropped
+  with it. Use it for work that must be the transaction's last, such as an
+  append that takes a lock to hold only until COMMIT;
+  `observability/auditlog/postgres` appends success entries this way.
+- `pgxbackend.AfterEnd(ctx, func(ctx, committed bool) error)` queues `fn`
+  to run right after the outermost transaction ends, on commit and on
+  rollback alike, once its connection is back in the pool; `committed`
+  tells which. Use it for work that must survive a rollback without taking
+  a second connection while the transaction holds one, or that follows
+  only a commit; `observability/auditlog/postgres` appends refusals and
+  failures this way. `fn`'s error is returned by the outermost `InTx`,
+  joined with the transaction's own. Each `fn` gets its own deadline,
   `Config.AfterEndTimeout` (`DefaultAfterEndTimeout`, 5 s); a timed-out
   audit append counts as a failed one. A crash between the end and `fn`
-  loses `fn`'s work. It
-  returns false outside an `InTx` transaction (none, one from `WithTx`,
-  or one whose queue already ran), and the caller does the work itself.
+  loses `fn`'s work. Both return false outside an `InTx` transaction (none,
+  one from `WithTx`, or one whose commit or queue already began), and the
+  caller does the work itself.
 - A ctx kept past its transaction (a goroutine started inside `fn`) fails
   with `ErrTxDone` (also `errors.Is(err, pgx.ErrTxClosed)`) in `InTx` and on
   every `Querier` call. A transaction is not safe for concurrent use: a

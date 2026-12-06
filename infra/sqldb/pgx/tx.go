@@ -64,8 +64,10 @@ type txState struct {
 	savepoints      atomic.Int64 // names the next savepoint
 	afterEndTimeout time.Duration
 	mu              sync.Mutex
-	afterEnd        []func(context.Context) error // queued by AfterEnd
-	drained         bool                          // runAfterEnd took the queue
+	beforeCommit    []func(context.Context) error       // queued by BeforeCommit
+	committing      bool                                // runBeforeCommit finished
+	afterEnd        []func(context.Context, bool) error // queued by AfterEnd
+	drained         bool                                // runAfterEnd took the queue
 }
 
 // root returns the outermost transaction s is nested in.
@@ -76,34 +78,110 @@ func (s *txState) root() *txState {
 	return s
 }
 
+// ownedRoot returns the outermost transaction of ctx when [Pool.InTx]
+// began it and it is still open.
+func ownedRoot(ctx context.Context) (*txState, *txState, bool) {
+	s, ok := stateFrom(ctx)
+	if !ok {
+		return nil, nil, false
+	}
+	r := s.root()
+	return s, r, r.owned
+}
+
+// BeforeCommit queues fn to run in the outermost transaction ctx carries,
+// after its [Pool.InTx] callback returned nil and right before COMMIT, in
+// the order queued. fn gets the transaction's ctx and may run statements
+// through [Pool.Querier]; it may queue more with BeforeCommit or
+// [AfterEnd]. An error from fn rolls the transaction back and is returned
+// by the outermost InTx; the functions after it do not run. A function
+// queued inside a nested InTx whose savepoint rolls back is dropped with
+// it. Use it for work that must be the last thing a transaction does, such
+// as an append that takes a lock to hold only until COMMIT.
+//
+// BeforeCommit returns false, and queues nothing, when ctx carries no open
+// transaction begun by [Pool.InTx], or its commit already began.
+func BeforeCommit(ctx context.Context, fn func(context.Context) error) bool {
+	s, r, ok := ownedRoot(ctx)
+	if !ok || fn == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.committing || s.active() != nil {
+		return false
+	}
+	r.beforeCommit = append(r.beforeCommit, fn)
+	return true
+}
+
+// runBeforeCommit runs the queued functions, including those they queue,
+// on ctx, the transaction's own.
+func (s *txState) runBeforeCommit(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		fns := s.beforeCommit
+		s.beforeCommit = nil
+		if len(fns) == 0 {
+			s.committing = true
+		}
+		s.mu.Unlock()
+		if len(fns) == 0 {
+			return nil
+		}
+		for _, fn := range fns {
+			if err := fn(ctx); err != nil {
+				s.mu.Lock()
+				s.committing = true
+				s.mu.Unlock()
+				return err
+			}
+		}
+	}
+}
+
+// beforeCommitMark and dropBeforeCommit drop what a rolled-back savepoint
+// queued with BeforeCommit.
+func (s *txState) beforeCommitMark() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.beforeCommit)
+}
+
+func (s *txState) dropBeforeCommit(mark int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mark < len(s.beforeCommit) {
+		s.beforeCommit = s.beforeCommit[:mark]
+	}
+}
+
 // AfterEnd queues fn to run right after the outermost transaction ctx
 // carries ends, on commit and on rollback alike, once its connection is
-// back in the pool. fn gets a ctx without the transaction that is not
-// canceled with the caller's but expires after [Config.AfterEndTimeout]
-// ([DefaultAfterEndTimeout] unless set). Use it for work that must not
-// join the transaction and must not take a second connection while it is
-// open, such as an audit entry that has to survive a rollback. Queued
-// functions run in order; their errors are returned by the outermost
-// [Pool.InTx], joined with the transaction's own. A crash between the end
-// of the transaction and fn loses fn's work.
+// back in the pool; committed tells fn which. fn gets a ctx without the
+// transaction that is not canceled with the caller's but expires after
+// [Config.AfterEndTimeout] ([DefaultAfterEndTimeout] unless set). Use it
+// for work that must not join the transaction and must not take a second
+// connection while it is open, such as an audit entry that has to survive
+// a rollback, or work that follows only a commit. Queued functions run in
+// order; their errors are returned by the outermost [Pool.InTx], joined
+// with the transaction's own. A crash between the end of the transaction
+// and fn loses fn's work.
 //
 // AfterEnd returns false, and queues nothing, when ctx carries no
 // transaction begun by [Pool.InTx] (none, one from [WithTx], or one that
 // has ended or whose queue already ran); the caller then does the work
 // itself.
-func AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
-	s, ok := stateFrom(ctx)
+func AfterEnd(ctx context.Context, fn func(ctx context.Context, committed bool) error) bool {
+	s, r, ok := ownedRoot(ctx)
 	if !ok || fn == nil {
-		return false
-	}
-	r := s.root()
-	if !r.owned {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// Checked under the lock runAfterEnd drains with, so fn is either
-	// queued before the drain or refused.
+	// queued before the drain or refused. A before-commit function may
+	// still queue: the transaction is marked ended only after them.
 	if r.drained || s.active() != nil {
 		return false
 	}
@@ -113,7 +191,7 @@ func AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
 
 // runAfterEnd runs the functions AfterEnd queued on s, each with its own
 // deadline.
-func (s *txState) runAfterEnd(ctx context.Context) error {
+func (s *txState) runAfterEnd(ctx context.Context, committed bool) error {
 	s.mu.Lock()
 	fns := s.afterEnd
 	s.afterEnd = nil
@@ -126,7 +204,7 @@ func (s *txState) runAfterEnd(ctx context.Context) error {
 	var errs []error
 	for _, fn := range fns {
 		fnCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		errs = append(errs, fn(fnCtx))
+		errs = append(errs, fn(fnCtx, committed))
 		cancel()
 	}
 	return errors.Join(errs...)
@@ -262,6 +340,7 @@ func runNested(ctx context.Context, outer *txState, fn func(context.Context) err
 	defer outer.nested.Store(false)
 	root := outer.root()
 	name := "rho_kit_sp_" + strconv.FormatInt(root.savepoints.Add(1), 10)
+	mark := root.beforeCommitMark()
 	if _, err := root.tx.Exec(ctx, "SAVEPOINT "+name); err != nil {
 		return redact.WrapError("pgx: begin savepoint", err)
 	}
@@ -272,6 +351,7 @@ func runNested(ctx context.Context, outer *txState, fn func(context.Context) err
 		if released {
 			return
 		}
+		root.dropBeforeCommit(mark)
 		rbErr := rollbackToSavepoint(context.WithoutCancel(ctx), root.tx, name)
 		if r := recover(); r != nil {
 			panic(r)
@@ -326,7 +406,7 @@ func runInTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), a
 		}
 		// Queued work runs once the connection is back in the pool, also
 		// before a panic is re-raised.
-		afterErr := state.runAfterEnd(ctx)
+		afterErr := state.runAfterEnd(ctx, committed)
 		if r := recover(); r != nil {
 			panic(r)
 		}
@@ -337,7 +417,11 @@ func runInTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), a
 			err = errors.Join(err, afterErr)
 		}
 	}()
-	err = fn(context.WithValue(ctx, txCtxKey{}, state))
+	txCtx := context.WithValue(ctx, txCtxKey{}, state)
+	err = fn(txCtx)
+	if err == nil {
+		err = state.runBeforeCommit(txCtx)
+	}
 	state.ended.Store(true)
 	if err != nil {
 		return err

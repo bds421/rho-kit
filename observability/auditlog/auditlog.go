@@ -318,6 +318,9 @@ type Logger struct {
 	nextChainKeys []namedKey
 	cursors       signedCursor
 	closed        atomic.Bool
+	// retryUnknownHead is how long an append outside a transaction waits
+	// to try once more after ErrChainHeadUnknown (WithUnknownHeadRetry).
+	retryUnknownHead time.Duration
 }
 
 // newAuditID is the package-level hook tests swap to install a
@@ -328,6 +331,17 @@ var newAuditID = id.New
 
 // Option configures a Logger.
 type Option func(*Logger)
+
+// WithUnknownHeadRetry makes an append that runs outside a transaction wait
+// d and try once more when it fails with [ErrChainHeadUnknown], as after a
+// rotation another replica records first. It covers appends [Logger.LogE]
+// makes on its own and those it queued after a transaction ended; an
+// append inside a transaction never waits, since it would hold the
+// transaction and the chain lock. The wait ends early with the append's
+// context, so with infra/sqldb/pgx set Config.AfterEndTimeout above d.
+func WithUnknownHeadRetry(d time.Duration) Option {
+	return func(l *Logger) { l.retryUnknownHead = d }
+}
 
 // WithDroppedCounter registers a Prometheus counter that is incremented
 // each time the underlying Store fails to persist an event. Without
@@ -515,17 +529,32 @@ func (l *Logger) Log(ctx context.Context, event Event) {
 // head no configured key sealed refuses the append with
 // [ErrChainHeadUnknown].
 //
-// A success event appends inside the transaction [Join] put into ctx, when
-// the Store supports it; any other status appends on its own, so a change
-// that rolls back still leaves its refusal or failure on record. When ctx
-// carries a transaction and the Store is an [AfterEnder], such an event is
-// queued and appended right after that transaction ends, on commit and on
-// rollback alike, so it takes no second connection while the transaction
-// holds one; LogE then returns nil, and a failed append is logged, counted
-// as a drop and returned by the call that ends the transaction. A crash
-// between the end of the transaction and the append loses the entry.
-// Otherwise, once a joined append took the chain lock, such an event from
-// that ctx fails at once with [ErrChainHeld] rather than wait for the lock.
+// Inside a transaction whose Store is a [TxHooks] (auditlog/postgres in an
+// infra/sqldb/pgx Pool.InTx), LogE queues the event and returns nil:
+//
+//   - A success event is appended in that transaction right before it
+//     commits, as its last statement, so the chain lock is held only from
+//     that append to COMMIT and the entry commits or rolls back with the
+//     change. A failed append rolls the change back and is returned by the
+//     InTx. When the head is sealed by a key this Logger does not hold
+//     ([ErrChainHeadUnknown]), it does not wait inside the transaction: the
+//     entry is appended right after the change commits instead (not at all
+//     on a rollback), with [WithUnknownHeadRetry], so in that case it is
+//     written after the change, not with it.
+//   - Any other status is appended right after the transaction ends, on
+//     commit and on rollback alike, so a change that rolls back still
+//     leaves its refusal or failure on record, and no second connection is
+//     taken while the transaction holds one.
+//
+// A queued append that fails is logged, counted as a drop and returned by
+// the InTx; a crash between the end of the transaction and an after-end
+// append loses that entry.
+//
+// Outside such a transaction a success event appends inside the
+// transaction [Join] put into ctx, when the Store supports it, and must
+// then be its last statement; any other status appends on its own, and
+// once a joined append took the chain lock it fails at once with
+// [ErrChainHeld] rather than wait for the lock.
 func (l *Logger) LogE(ctx context.Context, event Event) error {
 	if l.closed.Load() {
 		return ErrLoggerClosed
@@ -533,17 +562,13 @@ func (l *Logger) LogE(ctx context.Context, event Event) error {
 	if event.Action == RotationAction {
 		return fmt.Errorf("%w: action %q is reserved for rotation markers", ErrInvalidEvent, RotationAction)
 	}
-	if event.Status != StatusSuccess {
-		if ender, ok := l.store.(AfterEnder); ok {
-			prepared, err := l.prepareEvent(ctx, event)
-			if err != nil {
-				return err
-			}
-			if ender.AfterEnd(ctx, func(ctx context.Context) error {
-				return l.appendPrepared(withoutJoin(ctx), prepared)
-			}) {
-				return nil
-			}
+	if hooks, ok := l.store.(TxHooks); ok {
+		prepared, err := l.prepareEvent(ctx, event)
+		if err != nil {
+			return err
+		}
+		if l.queue(ctx, hooks, prepared) {
+			return nil
 		}
 	}
 	ctx, err := detached(ctx, event)
@@ -554,12 +579,55 @@ func (l *Logger) LogE(ctx context.Context, event Event) error {
 	if err != nil {
 		return err
 	}
-	return l.appendPrepared(ctx, event)
+	if _, joined := Joined(ctx); joined {
+		return l.reportAppend(ctx, event, l.appendChain(ctx, event))
+	}
+	return l.appendOutside(ctx, event)
 }
 
-// appendPrepared appends a prepared event, recording a rotation marker
-// first when the chain key is due to rotate.
-func (l *Logger) appendPrepared(ctx context.Context, event Event) error {
+// queue hands a prepared event to the transaction ctx carries, reporting
+// whether it took it.
+func (l *Logger) queue(ctx context.Context, hooks TxHooks, event Event) bool {
+	afterEnd := func(onlyCommitted bool) func(context.Context, bool) error {
+		return func(ctx context.Context, committed bool) error {
+			if onlyCommitted && !committed {
+				return nil
+			}
+			return l.appendOutside(withoutJoin(ctx), event)
+		}
+	}
+	if event.Status != StatusSuccess {
+		return hooks.AfterEnd(ctx, afterEnd(false))
+	}
+	return hooks.BeforeCommit(ctx, func(txCtx context.Context) error {
+		err := l.appendChain(txCtx, event)
+		if errors.Is(err, ErrChainHeadUnknown) && hooks.AfterEnd(txCtx, afterEnd(true)) {
+			return nil
+		}
+		return l.reportAppend(txCtx, event, err)
+	})
+}
+
+// appendOutside appends outside any transaction, once more after
+// WithUnknownHeadRetry when the head is sealed by a key it does not hold.
+func (l *Logger) appendOutside(ctx context.Context, event Event) error {
+	err := l.appendChain(ctx, event)
+	if errors.Is(err, ErrChainHeadUnknown) && l.retryUnknownHead > 0 {
+		wait := time.NewTimer(l.retryUnknownHead)
+		select {
+		case <-wait.C:
+			err = l.appendChain(ctx, event)
+		case <-ctx.Done():
+			wait.Stop()
+			err = errors.Join(err, ctx.Err())
+		}
+	}
+	return l.reportAppend(ctx, event, err)
+}
+
+// appendChain appends a prepared event, recording a rotation marker first
+// when the chain key is due to rotate.
+func (l *Logger) appendChain(ctx context.Context, event Event) error {
 	err := l.appendSealed(ctx, event, false)
 	for attempt := 1; errors.Is(err, errRotationDue) && attempt < maxRotationAttempts; attempt++ {
 		var marker Event
@@ -572,7 +640,7 @@ func (l *Logger) appendPrepared(ctx context.Context, event Event) error {
 	if errors.Is(err, errRotationDue) {
 		err = fmt.Errorf("auditlog: the chain head kept moving to an older chain key: %w", ErrChainBroken)
 	}
-	return l.reportAppend(ctx, event, err)
+	return err
 }
 
 // prepareEvent fills and normalizes the fields the HMAC covers.

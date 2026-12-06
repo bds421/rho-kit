@@ -70,15 +70,20 @@ func withoutJoin(ctx context.Context) context.Context {
 	return context.WithValue(ctx, joinKey{}, (*joined)(nil))
 }
 
-// AfterEnder is implemented by a Store whose transactions travel in the
-// context (auditlog/postgres). [Logger.LogE] hands it an event that must
-// not join ctx's transaction (any but success), so the Store appends it
-// right after that transaction ends instead of on a second connection
-// while the transaction holds one.
-type AfterEnder interface {
+// TxHooks is implemented by a Store whose transactions travel in the
+// context (auditlog/postgres over infra/sqldb/pgx). [Logger.LogE] queues
+// an event logged inside such a transaction instead of appending it at
+// once: a success right before the transaction commits, any other status
+// right after it ends.
+type TxHooks interface {
+	// BeforeCommit queues fn to run in the transaction ctx carries, after
+	// the change and right before COMMIT, with a ctx that joins it
+	// ([Join]); fn's error rolls the transaction back. It returns false,
+	// queuing nothing, when ctx carries no transaction it can wait for.
+	BeforeCommit(ctx context.Context, fn func(context.Context) error) bool
 	// AfterEnd queues fn to run right after the transaction ctx carries
-	// ends, on commit and on rollback alike, with a ctx outside it, and
+	// ends, with a ctx outside it, telling fn whether it committed, and
 	// reports fn's error to whoever ends the transaction. It returns false,
 	// queuing nothing, when ctx carries no transaction it can wait for.
-	AfterEnd(ctx context.Context, fn func(context.Context) error) bool
+	AfterEnd(ctx context.Context, fn func(ctx context.Context, committed bool) error) bool
 }

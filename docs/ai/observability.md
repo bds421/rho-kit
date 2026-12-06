@@ -133,23 +133,38 @@ already installed on the search_path). The index migration runs outside a
 transaction (`CREATE INDEX CONCURRENTLY`) and the backfill commits in batches,
 so appends keep running. `search_text` is not in the HMAC input; `RangeChain`
 compares it with the event's content, so an edited row fails `VerifyChain`.
-Use `LogE` when the originating action must fail if the audit append fails;
-to keep a success entry only when the change commits, pass
-`postgres.WithTx(ctx, tx)`: the event is appended inside that READ COMMITTED
-transaction (another isolation is refused), and the chain lock is held until
-it ends, so append as the last statement before COMMIT. A denied or failed
-event never joins and stays when the change rolls back. Inside
-`infra/sqldb/pgx` `Pool.InTx` it is queued (`pgxbackend.AfterEnd`) and
-appended right after the outermost transaction ends, on commit and on
-rollback alike, on the connection it released: it never takes a second
-connection while the transaction holds one, and `LogE` returns nil. A
-failed queued append is logged, counted as a drop and returned by that
-`InTx`, joined with the transaction's own error. A crash between the end of
-the transaction and the append loses the entry. The event keeps the time it
-was logged; the chain holds the order of the appends. Outside `InTx` (no
-transaction, or one begun elsewhere) it appends at once on its own; log it
-before the success entry or outside the change, because after a joined
-append it fails at once with `ErrChainHeld`. An
+Use `LogE` when the originating action must fail if the audit append fails.
+Inside `infra/sqldb/pgx` `Pool.InTx` (the Postgres store is an
+`auditlog.TxHooks`), `LogE` queues the event and returns nil:
+
+- A success event is appended in the transaction right before it commits
+  (`pgxbackend.BeforeCommit`), as its last statement, so the chain lock is
+  held only from that append to COMMIT and no row lock is taken after it;
+  the entry commits or rolls back with the change, and a failed append
+  rolls the change back and is returned by `InTx`. No `postgres.WithTx` is
+  needed. If the chain head is sealed by a key this replica lacks
+  (`ErrChainHeadUnknown`), the append does not wait inside the transaction:
+  the entry is appended right after the change commits (not after a
+  rollback), with `auditlog.WithUnknownHeadRetry`, so in that case it is
+  written after the change, not with it.
+- A denied or failed event is appended right after the outermost
+  transaction ends (`pgxbackend.AfterEnd`), on commit and on rollback alike,
+  on the connection it released, so it stays when the change rolls back and
+  no second connection is taken while the transaction holds one.
+
+A failed queued append is logged, counted as a drop and returned by that
+`InTx`, joined with the transaction's own error; a crash between the end of
+the transaction and an after-end append loses that entry. Every event keeps
+the time it was logged; the chain holds the order of the appends.
+`WithUnknownHeadRetry(d)` waits `d` and tries once more for appends outside a
+transaction; set `pgxbackend.Config.AfterEndTimeout` above `d`.
+
+For a transaction begun elsewhere, pass `postgres.WithTx(ctx, tx)`: a success
+event is appended at once inside that READ COMMITTED transaction (another
+isolation is refused), and the chain lock is held until it ends, so log it
+as the last statement before COMMIT. A denied or failed event then appends
+at once on its own; log it before the success entry or outside the change,
+because after a joined append it fails at once with `ErrChainHeld`. An
 append waits for the chain lock at most `postgres.WithLockTimeout` (5 s), and
 a unique index on `prev_hmac` refuses a fork; its migration stops on a chain
 that already forked. `Log` is best-effort and reports drops through logs,

@@ -145,8 +145,11 @@ func (s *Store) AppendChained(ctx context.Context, build func(head auditlog.Even
 	return nil
 }
 
-// WithTx returns a child ctx carrying tx, so [auditlog.Logger.LogE] appends a
-// success event inside it (see [Store.AppendChained]).
+// WithTx returns a child ctx carrying tx, a transaction begun outside
+// infra/sqldb/pgx Pool.InTx, so [auditlog.Logger.LogE] appends a success
+// event inside it at once (see [Store.AppendChained]); it must then be the
+// transaction's last statement. Inside Pool.InTx it is not needed: a
+// success is appended before the commit by itself ([Store.BeforeCommit]).
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
 	return auditlog.Join(ctx, tx)
 }
@@ -560,12 +563,23 @@ func signedBytes(metadata json.RawMessage) []byte {
 	return metadata
 }
 
-// AfterEnd implements [auditlog.AfterEnder] over infra/sqldb/pgx: inside
+// BeforeCommit implements [auditlog.TxHooks] over infra/sqldb/pgx: inside
+// pgx.Pool.InTx, a success event is appended in that transaction right
+// before it commits, as its last statement, so the chain lock is held only
+// from the append to COMMIT. Outside such a transaction it returns false.
+func (s *Store) BeforeCommit(ctx context.Context, fn func(context.Context) error) bool {
+	return pgxbackend.BeforeCommit(ctx, func(ctx context.Context) error {
+		tx, _ := pgxbackend.TxFromContext(ctx)
+		return fn(auditlog.Join(ctx, tx))
+	})
+}
+
+// AfterEnd implements [auditlog.TxHooks] over infra/sqldb/pgx: inside
 // pgx.Pool.InTx, a refusal or failure is appended right after the
-// outermost transaction ends, on the connection it released, instead of
-// on a second connection while it holds one. A failed append is returned
-// by that InTx. Outside such a transaction it returns false and the event
-// is appended at once, as before.
-func (s *Store) AfterEnd(ctx context.Context, fn func(context.Context) error) bool {
+// outermost transaction ends, on the connection it released, instead of on
+// a second connection while it holds one. A failed append is returned by
+// that InTx. Outside such a transaction it returns false and the event is
+// appended at once.
+func (s *Store) AfterEnd(ctx context.Context, fn func(ctx context.Context, committed bool) error) bool {
 	return pgxbackend.AfterEnd(ctx, fn)
 }

@@ -3,7 +3,9 @@ package auditlog
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 // A refusal joins no transaction; once the joined one holds the chain lock,
@@ -30,47 +32,54 @@ func TestJoinedRefusalsBeforeAndAfterTheChainLock(t *testing.T) {
 	}
 }
 
-// afterEndStore queues what LogE hands it while inTx is set.
-type afterEndStore struct {
+// hooksStore queues what LogE hands it while inTx is set, and runs the
+// queues as a transaction would: before commit, then after the end.
+type hooksStore struct {
 	*MemoryStore
-	inTx   bool
-	queued []func(context.Context) error
+	inTx         bool
+	beforeCommit []func(context.Context) error
+	afterEnd     []func(context.Context, bool) error
 }
 
-func (s *afterEndStore) AfterEnd(_ context.Context, fn func(context.Context) error) bool {
+func (s *hooksStore) BeforeCommit(_ context.Context, fn func(context.Context) error) bool {
 	if !s.inTx {
 		return false
 	}
-	s.queued = append(s.queued, fn)
+	s.beforeCommit = append(s.beforeCommit, fn)
 	return true
 }
 
-// Inside a transaction a refusal waits for its end and then chains onto
-// the head as it is then, keeping the time it was logged; a success is
-// not queued.
-func TestRefusalsWaitForTheTransactionToEnd(t *testing.T) {
-	store := &afterEndStore{MemoryStore: NewMemoryStore(), inTx: true}
-	logger := newTestLogger(store)
+func (s *hooksStore) AfterEnd(_ context.Context, fn func(context.Context, bool) error) bool {
+	if !s.inTx {
+		return false
+	}
+	s.afterEnd = append(s.afterEnd, fn)
+	return true
+}
+
+// end runs the queues; a rolled-back transaction runs no before-commit work.
+func (s *hooksStore) end(t *testing.T, committed bool) {
+	t.Helper()
 	ctx := context.Background()
-	for _, e := range []Event{
-		{Actor: "a", Action: "first", Resource: "r", Status: StatusDenied},
-		{Actor: "a", Action: "ok", Resource: "r", Status: StatusSuccess},
-		{Actor: "a", Action: "second", Resource: "r", Status: StatusFailure},
-	} {
-		if err := logger.LogE(ctx, e); err != nil {
-			t.Fatalf("LogE %s: %v", e.Action, err)
-		}
-	}
-	if len(store.queued) != 2 {
-		t.Fatalf("queued %d, want the two refusals", len(store.queued))
-	}
-	store.inTx = false
-	for _, fn := range store.queued {
+	for committed && len(s.beforeCommit) > 0 {
+		fn := s.beforeCommit[0]
+		s.beforeCommit = s.beforeCommit[1:]
 		if err := fn(ctx); err != nil {
-			t.Fatalf("queued append: %v", err)
+			t.Fatalf("before commit: %v", err)
 		}
 	}
-	events, _, err := store.Query(ctx, Filter{}, "", 10)
+	s.inTx = false
+	for _, fn := range s.afterEnd {
+		if err := fn(ctx, committed); err != nil {
+			t.Fatalf("after end: %v", err)
+		}
+	}
+	s.beforeCommit, s.afterEnd = nil, nil
+}
+
+func actionsOf(t *testing.T, store Store) []string {
+	t.Helper()
+	events, _, err := store.Query(context.Background(), Filter{}, "", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +87,88 @@ func TestRefusalsWaitForTheTransactionToEnd(t *testing.T) {
 	for _, e := range events {
 		actions = append(actions, e.Action)
 	}
-	// Timestamps say when each was logged; the chain holds append order.
-	if len(actions) != 3 || actions[0] != "second" || actions[1] != "ok" || actions[2] != "first" {
-		t.Fatalf("actions newest first = %v, want [second ok first]", actions)
+	return actions
+}
+
+// Inside a transaction a success waits for the commit and a refusal for
+// the end; each chains onto the head as it is then, keeping the time it
+// was logged. A rollback keeps only the refusal.
+func TestEventsWaitForTheTransaction(t *testing.T) {
+	store := &hooksStore{MemoryStore: NewMemoryStore(), inTx: true}
+	logger := newTestLogger(store)
+	ctx := context.Background()
+	log := func(action, status string) {
+		t.Helper()
+		if err := logger.LogE(ctx, Event{Actor: "a", Action: action, Resource: "r", Status: status}); err != nil {
+			t.Fatalf("LogE %s: %v", action, err)
+		}
+	}
+	log("first", StatusDenied)
+	log("ok", StatusSuccess)
+	log("second", StatusFailure)
+	if len(store.beforeCommit) != 1 || len(store.afterEnd) != 2 {
+		t.Fatalf("queued %d before commit and %d after end", len(store.beforeCommit), len(store.afterEnd))
+	}
+	if got := actionsOf(t, store); len(got) != 0 {
+		t.Fatalf("appended before the end: %v", got)
+	}
+	store.end(t, true)
+
+	store.inTx = true
+	log("rolled_back", StatusSuccess)
+	log("refused", StatusDenied)
+	store.end(t, false)
+
+	// Newest first by the time each was logged.
+	want := []string{"refused", "second", "ok", "first"}
+	got := actionsOf(t, store)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("actions = %v, want %v", got, want)
 	}
 	if err := logger.VerifyChain(ctx); err != nil {
+		t.Fatalf("chain: %v", err)
+	}
+}
+
+// A success whose head is sealed by a key this replica lacks does not wait
+// in the transaction: it is appended right after the commit, once another
+// replica recorded the rotation, and not at all after a rollback.
+func TestSuccessWithAnUnknownHeadWaitsForTheCommit(t *testing.T) {
+	ctx := context.Background()
+	memory := NewMemoryStore()
+	logOne(t, keyed(memory, firstKey), "old")
+	store := &hooksStore{MemoryStore: memory}
+	work := New(store, WithChainKeys(secondKey), WithCursorKey(testCursorKey), WithUnknownHeadRetry(time.Hour))
+	api := keyed(memory, secondKey, firstKey)
+
+	for _, committed := range []bool{false, true} {
+		store.inTx = true
+		if err := work.LogE(ctx, Event{Actor: "a", Action: "change", Resource: "r", Status: StatusSuccess}); err != nil {
+			t.Fatal(err)
+		}
+		for _, fn := range store.beforeCommit {
+			if err := fn(ctx); err != nil {
+				t.Fatalf("before commit: %v, want it re-queued after the commit", err)
+			}
+		}
+		if len(store.afterEnd) != 1 {
+			t.Fatalf("queued %d after the end", len(store.afterEnd))
+		}
+		if committed {
+			if err := api.RecordRotation(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		store.inTx = false
+		if err := store.afterEnd[0](ctx, committed); err != nil {
+			t.Fatalf("after the end: %v", err)
+		}
+		store.beforeCommit, store.afterEnd = nil, nil
+	}
+	if got := actionsOf(t, memory); strings.Count(strings.Join(got, ","), "change") != 1 {
+		t.Fatalf("actions = %v, want the committed change once", got)
+	}
+	if err := api.VerifyChain(ctx); err != nil {
 		t.Fatalf("chain: %v", err)
 	}
 }

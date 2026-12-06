@@ -221,7 +221,7 @@ func TestAfterEnd_RunsAfterTheOutermostTransactionEnds(t *testing.T) {
 	p := &Pool{}
 	var ran []string
 	queue := func(ctx context.Context, name string, err error) {
-		require.True(t, AfterEnd(ctx, func(ctx context.Context) error {
+		require.True(t, AfterEnd(ctx, func(ctx context.Context, _ bool) error {
 			_, inTx := TxFromContext(ctx)
 			assert.False(t, inTx, "runs outside the transaction")
 			assert.Equal(t, 1, tx.commits+tx.rollbacks, "after the transaction ended")
@@ -246,7 +246,7 @@ func TestAfterEnd_RunsOnRollbackAndReportsItsError(t *testing.T) {
 	tx := &fakeTx{}
 	ran := false
 	err := runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
-		require.True(t, AfterEnd(ctx, func(context.Context) error { ran = true; return late }))
+		require.True(t, AfterEnd(ctx, func(context.Context, bool) error { ran = true; return late }))
 		return boom
 	})
 	require.ErrorIs(t, err, boom)
@@ -257,7 +257,7 @@ func TestAfterEnd_RunsOnRollbackAndReportsItsError(t *testing.T) {
 	ran = false
 	assert.Panics(t, func() {
 		_ = runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
-			AfterEnd(ctx, func(context.Context) error { ran = true; return nil })
+			AfterEnd(ctx, func(context.Context, bool) error { ran = true; return nil })
 			panic("kaboom")
 		})
 	})
@@ -265,7 +265,7 @@ func TestAfterEnd_RunsOnRollbackAndReportsItsError(t *testing.T) {
 }
 
 func TestAfterEnd_RefusesWithoutAnOwnedTransaction(t *testing.T) {
-	fn := func(context.Context) error { return nil }
+	fn := func(context.Context, bool) error { return nil }
 	assert.False(t, AfterEnd(context.Background(), fn), "no transaction")
 	ext := WithTx(context.Background(), &fakeTx{})
 	assert.False(t, AfterEnd(ext, fn), "a transaction from WithTx has no owner here")
@@ -284,7 +284,7 @@ func TestAfterEnd_RefusesWithoutAnOwnedTransaction(t *testing.T) {
 func TestAfterEnd_GivesEachFunctionADeadline(t *testing.T) {
 	var deadline time.Time
 	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), time.Second, func(ctx context.Context) error {
-		require.True(t, AfterEnd(ctx, func(ctx context.Context) error {
+		require.True(t, AfterEnd(ctx, func(ctx context.Context, _ bool) error {
 			var ok bool
 			deadline, ok = ctx.Deadline()
 			assert.True(t, ok)
@@ -300,8 +300,71 @@ func TestAfterEnd_GivesEachFunctionADeadline(t *testing.T) {
 func TestAfterEnd_RefusesOnceTheQueueRan(t *testing.T) {
 	s := &txState{tx: &fakeTx{}, owned: true}
 	ctx := context.WithValue(context.Background(), txCtxKey{}, s)
-	require.True(t, AfterEnd(ctx, func(context.Context) error { return nil }))
-	require.NoError(t, s.runAfterEnd(context.Background()))
-	assert.False(t, AfterEnd(ctx, func(context.Context) error { t.Fatal("lost"); return nil }),
+	require.True(t, AfterEnd(ctx, func(context.Context, bool) error { return nil }))
+	require.NoError(t, s.runAfterEnd(context.Background(), true))
+	assert.False(t, AfterEnd(ctx, func(context.Context, bool) error { t.Fatal("lost"); return nil }),
 		"the transaction is not marked ended yet, but its queue already ran")
+}
+
+func TestBeforeCommit_RunsInTheTransactionRightBeforeCommit(t *testing.T) {
+	tx := &fakeTx{}
+	p := &Pool{}
+	var ran []string
+	require.NoError(t, runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
+		require.True(t, BeforeCommit(ctx, func(ctx context.Context) error {
+			assert.Zero(t, tx.commits, "before COMMIT")
+			_, err := p.Querier(ctx).Exec(ctx, "SELECT 'last'")
+			require.NoError(t, err, "the transaction is still open")
+			ran = append(ran, "first")
+			require.True(t, BeforeCommit(ctx, func(context.Context) error { ran = append(ran, "queued by first"); return nil }))
+			return nil
+		}))
+		require.NoError(t, p.InTx(ctx, func(ctx context.Context) error {
+			require.True(t, BeforeCommit(ctx, func(context.Context) error { ran = append(ran, "nested"); return nil }))
+			return nil
+		}))
+		boom := errors.New("boom")
+		require.ErrorIs(t, p.InTx(ctx, func(ctx context.Context) error {
+			require.True(t, BeforeCommit(ctx, func(context.Context) error { t.Fatal("its savepoint rolled back"); return nil }))
+			return boom
+		}), boom)
+		assert.Empty(t, ran, "not before fn returns")
+		return nil
+	}))
+	assert.Equal(t, []string{"first", "nested", "queued by first"}, ran)
+	assert.Equal(t, 1, tx.commits)
+}
+
+func TestBeforeCommit_ErrorRollsBackAndSkipsTheRest(t *testing.T) {
+	tx := &fakeTx{}
+	boom := errors.New("boom")
+	var committed []bool
+	err := runInTx(context.Background(), beginWith(tx), 0, func(ctx context.Context) error {
+		require.True(t, BeforeCommit(ctx, func(context.Context) error { return boom }))
+		require.True(t, BeforeCommit(ctx, func(context.Context) error { t.Fatal("ran after an error"); return nil }))
+		require.True(t, AfterEnd(ctx, func(_ context.Context, c bool) error { committed = append(committed, c); return nil }))
+		return nil
+	})
+	require.ErrorIs(t, err, boom)
+	assert.Equal(t, 1, tx.rollbacks)
+	assert.Zero(t, tx.commits)
+	assert.Equal(t, []bool{false}, committed, "AfterEnd learns the rollback")
+
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
+		require.True(t, AfterEnd(ctx, func(_ context.Context, c bool) error { committed = append(committed, c); return nil }))
+		return nil
+	}))
+	assert.Equal(t, []bool{false, true}, committed, "and the commit")
+}
+
+func TestBeforeCommit_RefusesWithoutAnOpenOwnedTransaction(t *testing.T) {
+	fn := func(context.Context) error { return nil }
+	assert.False(t, BeforeCommit(context.Background(), fn))
+	assert.False(t, BeforeCommit(WithTx(context.Background(), &fakeTx{}), fn))
+	var kept context.Context
+	require.NoError(t, runInTx(context.Background(), beginWith(&fakeTx{}), 0, func(ctx context.Context) error {
+		kept = ctx
+		return nil
+	}))
+	assert.False(t, BeforeCommit(kept, fn), "commit began")
 }

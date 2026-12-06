@@ -1,5 +1,49 @@
 # Changelog
 
+## v2.79.0 — Unreleased
+
+Breaking for callers of `pgxbackend.AfterEnd` (the function gets the
+outcome) and for own `auditlog.AfterEnder` Stores (now `TxHooks`).
+
+### infra/sqldb/pgx
+
+- **feature: `BeforeCommit(ctx, fn)` runs work as a transaction's last.**
+  Queued functions run in order on the outermost transaction after the
+  `InTx` callback returned nil and right before COMMIT, on the
+  transaction's ctx, and may run statements and queue more. An error rolls
+  the transaction back and is returned by `InTx`. A function queued in a
+  nested `InTx` whose savepoint rolls back is dropped with it.
+- **change: `AfterEnd(ctx, func(ctx) error)` → `AfterEnd(ctx, func(ctx,
+  committed bool) error)`.** The function learns whether the transaction
+  committed, so work that must follow only a commit needs no second hook.
+
+### observability/auditlog, observability/auditlog/postgres
+
+- **change: inside `Pool.InTx`, a success event appends when logged → right
+  before COMMIT.** Appended mid-transaction, it took the chain lock and
+  held it while the transaction went on taking row locks: two such
+  transactions could deadlock or run into the audit's lock timeout, and
+  every other append waited for the rest of the transaction. Now `LogE`
+  queues it with `BeforeCommit`, and it is appended in the transaction as
+  its last statement; it still commits or rolls back with the change, and
+  a failed append still rolls the change back. `postgres.WithTx` is no
+  longer needed inside `InTx`; it stays for transactions begun elsewhere.
+- **change: a success whose chain head is sealed by an unknown key fails
+  the change → is appended right after the commit.** The append inside the
+  transaction does not wait: on `ErrChainHeadUnknown` the entry is queued to
+  run after the transaction ends, only if it committed, outside any
+  transaction. In that case the entry is written right after the change,
+  not with it; a failure is logged, counted as a drop and returned by
+  `InTx`.
+- **feature: `WithUnknownHeadRetry(d)` waits `d` and tries once more** when
+  an append outside a transaction (on its own, or queued after one ended)
+  meets `ErrChainHeadUnknown`, as after a rotation another replica records
+  first. Never inside a transaction. The wait ends with the append's
+  context: with `infra/sqldb/pgx`, set `Config.AfterEndTimeout` above `d`.
+- **change: `auditlog.AfterEnder` → `auditlog.TxHooks`** with
+  `BeforeCommit` and `AfterEnd(ctx, func(ctx, committed bool) error)`.
+  Refusals and failures are queued after the end as before.
+
 ## v2.78.0 — 2026-12-06
 
 Breaking for callers that nest `Pool.InTx` or call `Inbox.Process` inside
