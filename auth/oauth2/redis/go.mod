@@ -3,13 +3,13 @@ module github.com/bds421/rho-kit/auth/oauth2/redis/v2
 go 1.27.4
 
 require (
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/bds421/rho-kit/auth/oauth2/v2 v2.79.2
 	github.com/bds421/rho-kit/core/v2 v2.79.2
 	github.com/bds421/rho-kit/crypto/v2 v2.79.2
 	github.com/bds421/rho-kit/infra/redis/redistest/v2 v2.79.2
 	github.com/go-jose/go-jose/v4 v4.1.9
-	github.com/redis/go-redis/v9 v9.23.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -39,6 +39,7 @@ require (
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0 // indirect
 	github.com/magiconair/properties v1.18.13 // indirect
 	github.com/mdelapenya/tlscert v0.2.0 // indirect
