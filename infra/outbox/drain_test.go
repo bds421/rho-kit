@@ -306,3 +306,75 @@ func counterValue(t *testing.T, reg *prometheus.Registry, name string) float64 {
 	t.Fatalf("metric %s not found", name)
 	return 0
 }
+
+// TestRelay_FailedMarkDoesNotDrain: when the batch mark fails, the relay
+// does not poll again at once. Draining on would publish the whole
+// backlog unmarked, and stale recovery would then publish all of it again.
+func TestRelay_FailedMarkDoesNotDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{markPublishedErr: errors.New("permission denied")}
+		_, _ = seed(t, store, 4)
+		pub := &scriptedPublisher{}
+		relay := outbox.NewRelay(store, pub, quietLogger(),
+			outbox.WithPollInterval(time.Hour),
+			outbox.WithBatchSize(2),
+		)
+		stop := startRelay(t, relay)
+		defer stop()
+
+		synctest.Wait()
+		_, attempts := pub.snapshot()
+		assert.Equal(t, 2, attempts, "only the first batch is published before the tick")
+	})
+}
+
+// gatePublisher blocks the publish of one message id until gate closes.
+type gatePublisher struct {
+	scriptedPublisher
+	blockID string
+	gate    chan struct{}
+}
+
+func (p *gatePublisher) Publish(ctx context.Context, entry outbox.Entry) error {
+	if entry.MessageID == p.blockID {
+		<-p.gate
+	}
+	return p.scriptedPublisher.Publish(ctx, entry)
+}
+
+// TestRelay_PublishedEntryStaysHeartbeatedUntilTheMark: an entry that went
+// out waits for the batch's mark. While a later entry of the batch blocks
+// for longer than the stale window, the heartbeat must keep the published
+// one claimed, or a stale recovery returns it to pending and it is
+// published twice.
+func TestRelay_PublishedEntryStaysHeartbeatedUntilTheMark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{}
+		_, ids := seed(t, store, 2)
+		pub := &gatePublisher{blockID: "msg-1", gate: make(chan struct{})}
+		const stale = 300 * time.Millisecond
+		relay := outbox.NewRelay(store, pub, quietLogger(),
+			outbox.WithPollInterval(time.Hour),
+			outbox.WithStaleDuration(stale),
+			outbox.WithoutPublishTimeout(),
+		)
+		stop := startRelay(t, relay)
+		defer stop()
+
+		synctest.Wait()
+		time.Sleep(4 * stale) // fake time: msg-1 blocks past the stale window
+		reset, err := store.ResetStaleProcessing(t.Context(), stale)
+		require.NoError(t, err)
+		assert.Zero(t, reset, "published but unmarked msg-0 must still be heartbeated")
+
+		close(pub.gate)
+		synctest.Wait()
+		published, _ := pub.snapshot()
+		assert.Equal(t, []string{"msg-0", "msg-1"}, published, "each once")
+		for _, i := range []int{0, 1} {
+			e, ok := store.findByID(uuid.MustParse(ids[i]))
+			require.True(t, ok)
+			assert.Equal(t, outbox.StatusPublished, e.Status)
+		}
+	})
+}

@@ -34,11 +34,11 @@
 //
 // A [Relay] polls once per poll interval or [Relay.Wake]. A poll claims one
 // batch, publishes it, then marks the entries that went out published with
-// one [Outcomer.MarkPublished] call. When the batch was full and at least
-// one of its entries went out, the relay polls again at once, so a backlog
-// drains as fast as the publisher and the store allow; a partial batch, or
-// a full one of which nothing went out, waits for the next tick or wake.
-// Shutdown and cleanup take their turn between batches.
+// one [Outcomer.MarkPublished] call. When the batch was full, at least one
+// of its entries went out and the mark went through, the relay polls again
+// at once, so a backlog drains as fast as the publisher and the store
+// allow; any other batch waits for the next tick or wake. Shutdown and
+// cleanup take their turn between batches.
 //
 // The guarantees, with the default serial publish:
 //
@@ -47,26 +47,33 @@
 //     heartbeated until the batch's mark; if the process dies before it,
 //     stale recovery returns them to pending and they are published again.
 //     That window holds at most one batch (WithBatchSize, default 100) and
-//     lasts as long as the batch takes to publish. A failed mark statement
-//     leaves the same entries to the same recovery. On shutdown the relay
-//     stops before the next entry, marks what went out with a fresh
-//     context, and returns the rest of the batch to pending
-//     ([PendingResetter]), so a deploy publishes nothing twice.
-//   - First attempts in FIFO order. One relay publishes the entries in
-//     creation order, one at a time, batch after batch.
+//     lasts as long as the batch takes to publish. A failed mark leaves the
+//     same entries to the same recovery, and the relay does not drain on
+//     after it. On shutdown the relay stops before the next entry, marks
+//     what went out and returns the rest of the batch to pending
+//     ([PendingResetter]), both within one 5 s budget. A deploy re-publishes
+//     at most the entries in flight at shutdown: the publishes under way
+//     (several with WithMaxConcurrentPublishes), and the batch's published
+//     entries if the mark misses that budget.
+//   - First attempts in claim order. One relay publishes the entries one at
+//     a time, batch after batch, in the order of their creation time among
+//     the entries committed when the poll claims them. A long transaction
+//     or a skewed clock can commit an entry after later ones went out, and
+//     it then goes out after them.
 //   - A failed publish does not hold back its successors. The failed entry
 //     is recorded at once (retry with backoff, or failed after maxAttempts),
 //     is never marked published, and the relay goes on with the next entry;
 //     a retry is published when it is due, after the entries that followed
-//     it. Consumers that need order across a retry must order by their own
-//     key (for example a sequence in the payload) or treat a message as a
-//     hint to re-read.
+//     it.
 //   - Per-row fencing. MarkPublished guards every row on its claim; a row
 //     a stale recovery took back is reported per row ([ErrStaleState]),
 //     left as it is, and published again by its new owner.
 //
 // There is no order across relay replicas or with WithMaxConcurrentPublishes
-// above 1: each publishes its own claims in parallel with the others.
+// above 1: each publishes its own claims in parallel with the others. So a
+// consumer that needs order per key must, in every configuration, order by
+// its own key (for example a sequence in the payload) or treat a message as
+// a hint to re-read.
 //
 // # Dead-letter
 //

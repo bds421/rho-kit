@@ -436,8 +436,9 @@ exponential backoff, marks exhausted rows as failed, recovers stale processing r
 cleans old published/failed rows on startup plus periodic cleanup ticks. Keep
 `WithFailedRetention` long enough for incident review. Delivery is at least once:
 a crash re-publishes at most one batch that went out but was not yet marked.
-First attempts go out in FIFO order per relay; a retry goes out when it is due,
-after the rows that followed it (package doc, "Delivery and ordering").
+First attempts go out in claim order per relay; a retry goes out when it is due,
+after the rows that followed it. A consumer that needs order per key orders by
+its own key (package doc, "Delivery and ordering").
 
 For prompt delivery, call `relay.Wake()` after the transaction has successfully
 committed, or when a dedicated PostgreSQL listener receives a committed outbox

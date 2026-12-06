@@ -81,12 +81,18 @@ type Relay struct {
 	// publish path never contends with lifecycle state).
 	claimedMu sync.Mutex
 	claimed   map[string]struct{}
+
+	// shutdownCtx carries the one deadline of the store writes owed after
+	// the run context was cancelled (see shutdownWriteCtx).
+	shutdownOnce   sync.Once
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
 }
 
 // shutdownWriteTimeout bounds the store writes the relay still owes when
 // its run context is cancelled: marking the entries a batch published
-// before shutdown, and the best-effort ResetPending of the rest. Both use a
-// fresh context with this deadline — long enough for a single UPDATE
+// before shutdown, and the best-effort ResetPending of the rest. Both share
+// one fresh context with this deadline — long enough for a single UPDATE
 // round-trip, short enough that a wedged database cannot block shutdown
 // indefinitely.
 const shutdownWriteTimeout = 5 * time.Second
@@ -305,10 +311,13 @@ func (r *Relay) Start(ctx context.Context) error {
 		// mutating the claimed set (poll() waits for its worker pool before
 		// returning). Reset any rows this relay claimed but never finished
 		// publishing so a restart does not strand them in "processing" until
-		// the stale sweep. The run ctx is already cancelled, so this uses a
-		// fresh short-deadline context internally. Runs before close(done) so
-		// Stop's wait covers the reset (bounded by shutdownWriteTimeout).
+		// the stale sweep. The run ctx is already cancelled, so this uses the
+		// shutdown context, whose one shutdownWriteTimeout deadline the mark of
+		// the last batch and this reset share. Runs before close(done) so Stop's
+		// wait covers the reset: at most the publish in flight plus
+		// shutdownWriteTimeout.
 		r.resetClaimedOnShutdown()
+		r.endShutdownWrites()
 		close(done)
 	}()
 
@@ -441,8 +450,8 @@ func (r *Relay) claimedIDs() []string {
 // can re-claim them immediately instead of waiting out the stale window.
 //
 // It is a no-op unless the store implements [PendingResetter]. The run
-// context is already cancelled by the time this runs, so the reset uses a
-// fresh, short-deadline context derived from context.Background(); the
+// context is already cancelled by the time this runs, so the reset uses the
+// shutdown context (shutdownWriteCtx), shared with the last mark; the
 // store's claim fence (where present) ensures only rows still owned by
 // this relay are reset. Best-effort: failures are logged, never fatal.
 func (r *Relay) resetClaimedOnShutdown() {
@@ -454,9 +463,7 @@ func (r *Relay) resetClaimedOnShutdown() {
 	if len(ids) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownWriteTimeout)
-	defer cancel()
-	if err := resetter.ResetPending(ctx, ids); err != nil {
+	if err := resetter.ResetPending(r.shutdownWriteCtx(), ids); err != nil {
 		r.logger.Warn("outbox relay: reset claimed-on-shutdown failed — rows wait for stale recovery",
 			"count", len(ids),
 			redact.Error(err))
@@ -515,8 +522,8 @@ func (r *Relay) poll(ctx context.Context) bool {
 	// row — including those still queued behind a slow publish, and those
 	// published but not yet marked — must be heartbeated for the lifetime of
 	// the batch, or another replica's ResetStaleProcessing can reclaim it
-	// mid-batch and both relays publish it. Each id is marked done as it
-	// reaches a terminal outcome.
+	// mid-batch and both relays publish it. A failed entry leaves the set at
+	// its outcome; the published ones are covered until the mark.
 	heartbeat := r.startBatchHeartbeat(ctx, entries)
 	defer heartbeat.stop()
 
@@ -526,7 +533,12 @@ func (r *Relay) poll(ctx context.Context) bool {
 	} else {
 		published = r.publishConcurrently(ctx, entries, heartbeat)
 	}
-	r.markPublished(ctx, published, heartbeat)
+	// Stop the heartbeat before the mark. Both are multi-row UPDATEs over the
+	// same rows that take their locks in different orders, so running them at
+	// once could deadlock. stop waits for a beat in flight; the published rows
+	// stay covered until the mark starts, which is one round trip.
+	heartbeat.stop()
+	marked := r.markPublished(ctx, published)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -534,7 +546,11 @@ func (r *Relay) poll(ctx context.Context) bool {
 	// While a backlog drains, refresh the pending gauge once per poll
 	// interval rather than after every batch: its count(*) would otherwise
 	// cost a scan of the backlog per batch.
-	full := len(entries) == r.batchSize && len(published) > 0
+	//
+	// Drain on only when the mark went through: with marks failing, a drain
+	// would publish the whole backlog unmarked, and stale recovery would then
+	// publish all of it again.
+	full := len(entries) == r.batchSize && len(published) > 0 && marked
 	if !full || time.Since(r.gaugeAt) >= r.pollInterval {
 		r.updatePendingGauge(ctx)
 	}
@@ -600,8 +616,9 @@ func (r *Relay) publishConcurrently(ctx context.Context, entries []Entry, heartb
 // publishEntry publishes a single entry via the Publisher and reports
 // whether it went out. A failure is recorded at once (a retry or failed),
 // which ends the entry's part in the batch; a success is left for
-// markPublished, which marks the batch's published entries together, so the
-// entry stays claimed and heartbeated until then.
+// markPublished, which marks the batch's published entries together; the
+// entry stays heartbeated until the batch's heartbeat stops right before
+// that mark.
 func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchHeartbeat) bool {
 	publishCtx := ctx
 	if r.publishTimeout > 0 {
@@ -627,21 +644,15 @@ func (r *Relay) publishEntry(ctx context.Context, entry Entry, heartbeat *batchH
 // a batch costs one round trip rather than one per entry. It also runs when
 // shutdown ended the batch early: those entries went out, and marking them
 // keeps the shutdown reset from returning them to pending to be published a
-// second time. On a cancelled ctx it uses a fresh one bounded by
-// shutdownWriteTimeout.
-func (r *Relay) markPublished(ctx context.Context, ids []string, heartbeat *batchHeartbeat) {
+// second time. On a cancelled ctx it uses the shutdown context, whose one
+// deadline it shares with the shutdown reset. It reports whether the store
+// call went through; rows it reports lost count as gone through.
+func (r *Relay) markPublished(ctx context.Context, ids []string) bool {
 	if len(ids) == 0 {
-		return
+		return true
 	}
-	defer func() {
-		for _, id := range ids {
-			heartbeat.done(id)
-		}
-	}()
 	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), shutdownWriteTimeout)
-		defer cancel()
+		ctx = r.shutdownWriteCtx()
 	}
 
 	lost, err := r.store.MarkPublished(ctx, ids, time.Now().UTC())
@@ -653,7 +664,7 @@ func (r *Relay) markPublished(ctx context.Context, ids []string, heartbeat *batc
 		r.logger.Error("outbox relay: mark published failed",
 			"count", len(ids),
 			redact.Error(err))
-		return
+		return false
 	}
 
 	for _, id := range ids {
@@ -673,6 +684,7 @@ func (r *Relay) markPublished(ctx context.Context, ids []string, heartbeat *batc
 	}
 	r.logger.Debug("outbox relay: published batch",
 		"count", len(ids)-len(lost))
+	return true
 }
 
 func (r *Relay) callPublisher(ctx context.Context, entry Entry) (err error) {
@@ -945,4 +957,23 @@ func (r *Relay) recordError() {
 		return
 	}
 	r.metrics.errorsTotal.Inc()
+}
+
+// shutdownWriteCtx returns the context for the store writes owed after the
+// run context was cancelled. It is made on first use with a deadline of
+// shutdownWriteTimeout, so the mark of the last batch and the shutdown reset
+// share one budget rather than taking one each.
+func (r *Relay) shutdownWriteCtx() context.Context {
+	r.shutdownOnce.Do(func() {
+		r.shutdownCtx, r.shutdownCancel = context.WithTimeout(context.Background(), shutdownWriteTimeout)
+	})
+	return r.shutdownCtx
+}
+
+// endShutdownWrites releases the shutdown context's timer, if one was made.
+func (r *Relay) endShutdownWrites() {
+	r.shutdownOnce.Do(func() {})
+	if r.shutdownCancel != nil {
+		r.shutdownCancel()
+	}
 }
