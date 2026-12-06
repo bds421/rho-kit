@@ -1,9 +1,9 @@
-github.com/bds421/rho-kit/core/v2 v2.79.1 h1:puQ+oAK1Sj6o6VA2aNpRL4qRZbb41FEraofPEc2Xu/g=
-github.com/bds421/rho-kit/core/v2 v2.79.1/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/data/v2 v2.79.1 h1:NRGT8hB/LRKb/hFtmExAQQGXFwWnI2RRXtXMMQQ9L4c=
-github.com/bds421/rho-kit/data/v2 v2.79.1/go.mod h1:ILJMy8zSnBCH5NxcDeKrRnqz1fAqnT1kUeJUlXgPmTw=
-github.com/bds421/rho-kit/observability/v2 v2.79.1 h1:8RGwSvW+2vH6OQgMEArb07W6U0gfDF/GWnq4GOyVNw0=
-github.com/bds421/rho-kit/observability/v2 v2.79.1/go.mod h1:tS0ej+iBgbVwsI16hBU4DAOzz3EnIes0v+bnlTvEjQM=
+github.com/bds421/rho-kit/core/v2 v2.79.2 h1:hsKTDeFNp6hOcTBAJuzZhX/Vf644fFBEdIimEGxahP8=
+github.com/bds421/rho-kit/core/v2 v2.79.2/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/data/v2 v2.79.2 h1:7KND+xNIu9yL46lolPb4eWHh1sYuIirbDjXOm5qOydk=
+github.com/bds421/rho-kit/data/v2 v2.79.2/go.mod h1:xqu+yaNknUF5VKBuxWlPxoOQConQlFx9jQr0AX1Iijk=
+github.com/bds421/rho-kit/observability/v2 v2.79.2 h1:LMcNb4pFaVsb7RseMKS78oa4XqFDMSkQSWAU7fRosK0=
+github.com/bds421/rho-kit/observability/v2 v2.79.2/go.mod h1:8GNwln4B8VaWx5GVPwk0L2qxAVusWoSpvhS4bueewOM=
 github.com/beevik/etree v1.8.1 h1:MchsAnqPGCGsfQezhwcouHPlAHlcAOqWpyCVZoyWfjU=
 github.com/beevik/etree v1.8.1/go.mod h1:bh4zJxiIr62SOf9pRzN7UUYaEDa9HEKafK25+sLc0Gc=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
