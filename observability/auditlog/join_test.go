@@ -192,3 +192,31 @@ func TestFailedAppendAfterTheEndIsADrop(t *testing.T) {
 		t.Fatalf("drops = %d, want 1", got)
 	}
 }
+
+// WithOnDrop gets the dropped event and a ctx it can still use, also when
+// the after-end append ran out of its deadline.
+func TestAfterEndDropReachesOnDropWithALiveContext(t *testing.T) {
+	store := &hooksStore{MemoryStore: NewMemoryStore(), inTx: true}
+	var got Event
+	var ctxErr error
+	calls := 0
+	logger := newTestLogger(store, WithOnDrop(func(ctx context.Context, event Event, _ error) {
+		calls++
+		got, ctxErr = event, ctx.Err()
+	}))
+	if err := logger.LogE(context.Background(), Event{ID: "evt-1", Actor: "a", Action: "refused", Resource: "r", Status: StatusDenied}); err != nil {
+		t.Fatal(err)
+	}
+	_ = logger.Close() // the queued append now fails
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := store.afterEnd[0](expired, true); err != nil {
+		t.Fatalf("after the end: %v, want nil", err)
+	}
+	if calls != 1 || got.ID != "evt-1" || got.Action != "refused" {
+		t.Fatalf("WithOnDrop got %d calls, event %q %q", calls, got.ID, got.Action)
+	}
+	if ctxErr != nil {
+		t.Fatalf("WithOnDrop ctx is done: %v", ctxErr)
+	}
+}

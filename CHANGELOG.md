@@ -15,6 +15,14 @@
   with the transaction's own outcome. A success appended before the commit
   still rolls the change back when it fails. Other `pgxbackend.AfterEnd`
   callers are unchanged.
+- **fix: `WithOnDrop` gets a ctx that is not canceled with the append.**
+  It keeps the append's values, so a handler can still do I/O when the
+  drop came from a deadline, such as `Config.AfterEndTimeout` for an
+  append after the end of a transaction.
+- `Log`, `LogE` and the docs say that inside `Pool.InTx` only a success
+  appended before the commit can fail the change; refusals, failures and
+  deferred successes surface only as drops. A service that must fail on
+  those logs them outside `InTx` or acts in `WithOnDrop`.
 
 ## v2.79.0 — 2026-12-06
 

@@ -134,7 +134,10 @@ transaction (`CREATE INDEX CONCURRENTLY`) and the backfill commits in batches,
 so appends keep running. `search_text` is not in the HMAC input; `RangeChain`
 compares it with the event's content, so an edited row fails `VerifyChain`.
 Use `LogE` when the originating action must fail if the audit append fails.
-Inside `infra/sqldb/pgx` `Pool.InTx` (the Postgres store is an
+Inside `Pool.InTx` only a success appended before the commit can fail the
+change; refusals, failures and successes deferred past the commit surface
+only as drops (log, counter, `WithOnDrop`). A service that must fail on
+those logs them outside `InTx` or acts in `WithOnDrop`. Inside `infra/sqldb/pgx` `Pool.InTx` (the Postgres store is an
 `auditlog.TxHooks`), `LogE` queues the event and returns nil:
 
 - A success event is appended in the transaction right before it commits

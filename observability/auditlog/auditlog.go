@@ -356,7 +356,9 @@ func WithDroppedCounter(c prometheus.Counter) Option {
 // WithOnDrop registers a callback invoked each time the underlying
 // Store returns an error from Append. The callback runs in the calling
 // goroutine; keep it fast or schedule its own goroutine. Use this to
-// hand-off to a fallback sink (file, in-memory ring buffer, alerter).
+// hand-off to a fallback sink (file, in-memory ring buffer, alerter). Its
+// ctx keeps the append's values but is not canceled with it, so the
+// callback can still do I/O after a deadline ran out.
 func WithOnDrop(fn func(ctx context.Context, event Event, err error)) Option {
 	return func(l *Logger) { l.onDrop = fn }
 }
@@ -508,8 +510,13 @@ func (l *Logger) Close() error {
 // FR-083 [MED]: services that need fail-on-drop semantics (compliance
 // audit trails, financial events) should use [Logger.LogE] instead.
 // LogE returns the underlying store error so callers can refuse the
-// originating action when persistence fails. The fire-and-forget Log
-// remains the right primitive for high-volume best-effort logging.
+// originating action when persistence fails, with one exception: inside an
+// infra/sqldb/pgx Pool.InTx only a success appended before the commit can
+// fail the change; refusals, failures and successes deferred past the
+// commit surface only as drops (log, counter, [WithOnDrop]). A service
+// that must fail on those logs them outside InTx or acts in WithOnDrop.
+// The fire-and-forget Log remains the right primitive for high-volume
+// best-effort logging.
 func (l *Logger) Log(ctx context.Context, event Event) {
 	_ = l.LogE(ctx, event)
 }
@@ -517,8 +524,9 @@ func (l *Logger) Log(ctx context.Context, event Event) {
 // LogE appends an audit event and returns the underlying store
 // error. Use this when persistence is part of the request's success
 // criterion — e.g. financial / compliance events that must not
-// silently drop. The drop hook + counter still fire on failure so
-// monitoring stays in place.
+// silently drop; inside Pool.InTx that holds for a success appended
+// before the commit only (below). The drop hook + counter still fire on
+// failure so monitoring stays in place.
 //
 // Chain construction (read-head / compute-HMAC / persist) is delegated
 // to [Store.AppendChained] so the Logger no longer holds a global mutex
@@ -771,7 +779,9 @@ func (l *Logger) recordDrop(ctx context.Context, event Event, err error) {
 	if l.dropped != nil {
 		l.dropped.Inc()
 	}
-	l.callOnDrop(ctx, event, err)
+	// Not canceled with the append: a drop after a deadline, such as an
+	// after-end append's, must still let the handler do I/O.
+	l.callOnDrop(context.WithoutCancel(ctx), event, err)
 }
 
 func (l *Logger) callOnDrop(ctx context.Context, event Event, err error) {

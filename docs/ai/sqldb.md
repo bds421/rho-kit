@@ -292,8 +292,9 @@ pool once enough callers do it at once.
   only a commit; `observability/auditlog/postgres` appends refusals and
   failures this way. `fn`'s error is returned by the outermost `InTx`,
   joined with the transaction's own. Each `fn` gets its own deadline,
-  `Config.AfterEndTimeout` (`DefaultAfterEndTimeout`, 5 s); a timed-out
-  audit append counts as a failed one. A crash between the end and `fn`
+  `Config.AfterEndTimeout` (`DefaultAfterEndTimeout`, 5 s). A timed-out or
+  failed audit append is a drop (log, counter, `WithOnDrop`) and is not
+  returned. A crash between the end and `fn`
   loses `fn`'s work. A COMMIT that fails, also one whose outcome is unknown
   because the connection was lost, gives `committed=false`, though the
   change may have committed. All three return false outside an `InTx` transaction (none,
