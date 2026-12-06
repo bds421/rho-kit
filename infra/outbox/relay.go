@@ -61,8 +61,13 @@ type Relay struct {
 	failedRetention      time.Duration
 	staleDuration        time.Duration
 	publishTimeout       time.Duration
-	// publishKey, when set, publishes a batch by key (WithPublishKey).
+	// publishKey, when set, publishes by key with a rolling claim
+	// (WithPublishKey); keyed is that claim's state.
 	publishKey func(Entry) string
+	keyed      *keyed
+	// again asks the loop for the rolling claim's next step; nil without a
+	// key function.
+	again chan struct{}
 	// keyHolds are the keys held back after a failed entry (keyHold). Only
 	// the poll goroutine touches it.
 	keyHolds map[string]keyHold
@@ -294,6 +299,8 @@ func NewRelay(store RelayStore, publisher Publisher, logger *slog.Logger, opts .
 			panic("outbox: WithPublishKey requires a store that implements PendingResetter")
 		}
 		r.keyHolds = make(map[string]keyHold)
+		r.keyed = newKeyed(r)
+		r.again = make(chan struct{}, 1)
 	}
 	if r.publishTimeout > 0 && r.publishTimeout >= r.staleDuration {
 		r.logger.Warn("outbox relay: publish_timeout >= stale_duration — long publishes may be reset before completing, causing duplicate sends",
@@ -341,6 +348,7 @@ func (r *Relay) Start(ctx context.Context) error {
 		// the last batch and this reset share. Runs before close(done) so Stop's
 		// wait covers the reset: at most the publish in flight plus
 		// shutdownWriteTimeout.
+		r.stopKeyed(runCtx)
 		r.resetClaimedOnShutdown()
 		r.endShutdownWrites()
 		close(done)
@@ -375,6 +383,8 @@ func (r *Relay) Start(ctx context.Context) error {
 			r.pollAndDrain(runCtx)
 		case <-r.wake:
 			r.pollAndDrain(runCtx)
+		case <-r.again:
+			r.keyedStep(runCtx, false)
 		case <-cleanupTicker.C:
 			r.cleanup(runCtx)
 		}
@@ -508,7 +518,14 @@ func (r *Relay) resetClaimedOnShutdown() {
 // rather than looping here lets shutdown and cleanup take their turn
 // between batches. A partial batch, or a full one of which nothing was
 // published (the publisher is down), waits for the tick or a wake.
+//
+// With a key function the rolling claim takes the place of the batch
+// (keyedStep).
 func (r *Relay) pollAndDrain(ctx context.Context) {
+	if r.keyed != nil {
+		r.keyedStep(ctx, true)
+		return
+	}
 	if r.poll(ctx) {
 		r.Wake()
 	}
@@ -549,20 +566,13 @@ func (r *Relay) poll(ctx context.Context) bool {
 	// the batch, or another replica's ResetStaleProcessing can reclaim it
 	// mid-batch and both relays publish it. A failed entry leaves the set at
 	// its outcome; the published ones are covered until the mark.
-	heartbeat := r.startBatchHeartbeat(ctx, entries)
+	heartbeat := r.startBatchHeartbeat(ctx, entries, nil)
 	defer heartbeat.stop()
 
-	var (
-		published []string
-		held      map[time.Time][]string
-	)
-	switch {
-	case r.publishKey != nil:
-		batch := r.publishByKey(ctx, entries, heartbeat)
-		published, held = batch.published, batch.held
-	case r.maxConcurrentPublish <= 1:
+	var published []string
+	if r.maxConcurrentPublish <= 1 {
 		published = r.publishInOrder(ctx, entries, heartbeat)
-	default:
+	} else {
 		published = r.publishConcurrently(ctx, entries, heartbeat)
 	}
 	// Stop the heartbeat before the mark. Both are multi-row UPDATEs over the
@@ -571,7 +581,6 @@ func (r *Relay) poll(ctx context.Context) bool {
 	// stay covered until the mark starts, which is one round trip.
 	heartbeat.stop()
 	marked := r.markPublished(ctx, published)
-	r.resetHeld(ctx, held)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -738,6 +747,9 @@ func (r *Relay) callPublisher(ctx context.Context, entry Entry) (err error) {
 type batchHeartbeat struct {
 	mu      sync.Mutex
 	pending map[string]struct{}
+	// writes, when set, is held around each beat (the rolling claim's
+	// writeMu).
+	writes sync.Locker
 
 	stopCh chan struct{}
 	doneCh chan struct{}
@@ -751,6 +763,15 @@ func (h *batchHeartbeat) done(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pending, id)
+}
+
+// add puts newly claimed entries under the heartbeat (the rolling claim).
+func (h *batchHeartbeat) add(entries []Entry) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range entries {
+		h.pending[entries[i].ID.String()] = struct{}{}
+	}
 }
 
 // ids returns the currently-unfinished ids in the batch.
@@ -781,14 +802,16 @@ func (h *batchHeartbeat) stop() {
 //
 // The heartbeat fires every staleDuration/3 (clamped at minHeartbeatInterval)
 // — three heartbeats per stale window keeps the claim alive even if one
-// heartbeat round-trip transiently fails.
-func (r *Relay) startBatchHeartbeat(ctx context.Context, entries []Entry) *batchHeartbeat {
+// heartbeat round-trip transiently fails. writes, when set, is held around
+// each beat.
+func (r *Relay) startBatchHeartbeat(ctx context.Context, entries []Entry, writes sync.Locker) *batchHeartbeat {
 	pending := make(map[string]struct{}, len(entries))
 	for i := range entries {
 		pending[entries[i].ID.String()] = struct{}{}
 	}
 	h := &batchHeartbeat{
 		pending: pending,
+		writes:  writes,
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
 	}
@@ -810,14 +833,23 @@ func (r *Relay) startBatchHeartbeat(ctx context.Context, entries []Entry) *batch
 				if len(ids) == 0 {
 					continue
 				}
-				if _, err := r.store.Heartbeat(ctx, ids); err != nil {
-					r.logger.Warn("outbox relay: heartbeat failed",
-						redact.Error(err))
-				}
+				r.beat(ctx, h, ids)
 			}
 		}
 	}()
 	return h
+}
+
+// beat heartbeats ids, holding h.writes when set.
+func (r *Relay) beat(ctx context.Context, h *batchHeartbeat, ids []string) {
+	if h.writes != nil {
+		h.writes.Lock()
+		defer h.writes.Unlock()
+	}
+	if _, err := r.store.Heartbeat(ctx, ids); err != nil {
+		r.logger.Warn("outbox relay: heartbeat failed",
+			redact.Error(err))
+	}
 }
 
 // handlePublishError increments attempts or marks the entry as failed. It

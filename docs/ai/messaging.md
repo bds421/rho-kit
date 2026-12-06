@@ -439,14 +439,17 @@ cleans old published/failed rows on startup plus periodic cleanup ticks. Keep
 `WithFailedRetention` long enough for incident review. Delivery is at least once:
 a crash re-publishes at most one batch that went out but was not yet marked.
 First attempts go out in claim order per relay; a retry goes out when it is due,
-after the rows that followed it. `WithPublishKey` splits each batch by key: a
-key's rows go out one after another, up to `WithMaxConcurrentPublishes` keys at
-once, and a failed row holds back the rest of its key until its retry. That
-order holds within one running relay, across its batches and retries. The hold
-lives in the relay's memory: rows of a key claimed after a restart can overtake
-an earlier row still waiting for its retry, and replicas share no holds. A
-consumer that needs a strict order across restarts and replicas orders by its
-own sequence (package doc, "Delivery and ordering").
+after the rows that followed it. `WithPublishKey` publishes by key with a
+rolling claim: a key's rows go out one after another, up to
+`WithMaxConcurrentPublishes` keys at once, and the relay claims more rows as
+soon as half its window (`WithBatchSize`) is done, so a slow key does not hold
+back the other keys. Rows of a key that is still being published join its run;
+a failed row holds back the rest of its key until its retry. That order holds
+within one running relay, across its claims and retries. The hold lives in the
+relay's memory: rows of a key claimed after a restart can overtake an earlier
+row still waiting for its retry, and replicas share no holds. A consumer that
+needs a strict order across restarts and replicas orders by its own sequence
+(package doc, "Delivery and ordering").
 
 Published rows are kept for 10 minutes by default (`WithRetention`). The kit's
 migration vacuums `outbox_entries` after a fixed count of dead rows; a long

@@ -73,18 +73,29 @@
 // above 1 alone: each publishes its own claims in parallel with the others.
 //
 // [WithPublishKey] gives one relay an order per key, also with
-// WithMaxConcurrentPublishes: a batch is split by key, each key's entries go
-// out one after another in claim order, and up to n keys go out at once. The
-// next batch is claimed when every key is done. Unlike the serial path, a
-// failed entry holds back the rest of its key until its retry (the other
-// keys go on); an entry that fails for good holds back its key only for
-// that batch. The order per key holds within one running relay, across its
-// batches and retries. The hold on entries not yet claimed lives in the
-// relay's memory: entries of a key claimed after a restart can overtake an
-// earlier entry still waiting for its retry, and replicas share no holds.
-// A consumer that needs a strict order across restarts and replicas orders
-// by its own sequence (for example in the payload) or treats a message as a
-// hint to re-read.
+// WithMaxConcurrentPublishes, through a rolling claim instead of batches.
+// The relay keeps up to the batch size of entries claimed and not yet
+// marked, and claims more once half of them are done, so a slow key does
+// not hold back the others. A key has one run at a time: its entries go out
+// one after another in claim order, and an entry of a key still running
+// when it is claimed joins that run. Up to n runs publish at once. The
+// entries that went out are marked together every 100 ms, every half batch
+// size, when nothing is left running and when a claim needs their room; a
+// failed mark stops further claims until the next tick. The at-least-once
+// window is the same: at most a batch size of published entries waits for
+// its mark. Shutdown waits for the runs to stop before their next entry,
+// marks what went out and returns the rest to pending within the same 5 s
+// budget.
+//
+// Unlike the serial path, a failed entry holds back the rest of its key
+// until its retry (the other keys go on); an entry that fails for good
+// holds back only the entries of its key claimed while it ran. The order
+// per key holds within one running relay, across its claims and retries.
+// The hold on entries not yet claimed lives in the relay's memory: entries
+// of a key claimed after a restart can overtake an earlier entry still
+// waiting for its retry, and replicas share no holds. A consumer that needs
+// a strict order across restarts and replicas orders by its own sequence
+// (for example in the payload) or treats a message as a hint to re-read.
 //
 // # Dead-letter
 //

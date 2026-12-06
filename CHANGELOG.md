@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.81.0 — 2026-12-06
+
+### infra/outbox
+
+- **fix: a slow key no longer holds back the keyed relay.** With
+  `WithPublishKey` the relay claimed the next batch only when every key
+  of the current one had finished, so one key with a few entries in a row
+  kept the other workers idle and a backlog grew. It now claims rolling:
+  it keeps up to `WithBatchSize` entries claimed and not yet marked, and
+  claims more as soon as at most half of them are left. A key has one run
+  at a time; an entry of a key still running when it is claimed joins
+  that run, so the order per key holds as before. Up to
+  `WithMaxConcurrentPublishes` runs publish at once. The entries that went
+  out are marked together every 100 ms, every half batch size, when
+  nothing is left running and when a claim needs their room, so at most a batch size of published entries
+  waits for its mark, as before. Holds after a failure (including the
+  wait for stale recovery when the retry could not be recorded), the
+  heartbeat of everything claimed, per-row fencing, shutdown within the
+  5 s budget and the stop after a failed mark carry over. `FetchPending`
+  is unchanged: the key is a Go function the store cannot evaluate, so an
+  entry of a running key waits in its run instead of being skipped by the
+  claim. Without `WithPublishKey` the relay is unchanged.
+
 ## v2.80.0 — 2026-12-06
 
 Breaking for own `outbox.PendingResetter` implementations (`ResetPending`

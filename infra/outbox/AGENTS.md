@@ -19,7 +19,7 @@
 - `outbox.Multiplex` (wave 149) — dispatcher with prefix-based routing to multiple publishers.
 - `Relay.Wake()` — nonblocking coalescing scheduling hint after transaction commit or committed database notification; durable periodic polls remain the fallback. It does not publish or acknowledge work in the caller.
 - `Outcomer.MarkPublished(ctx, ids, at)` — marks a batch published in one call and returns the rows it could not mark (`ErrStaleState` / `ErrNotFound`) per id. The relay calls it once per batch; a full batch polls again at once.
-- `outbox.WithPublishKey(key)` — publishes each batch by key: a key's entries in order, up to `WithMaxConcurrentPublishes` keys at once; a failed entry holds back the rest of its key until its retry. Needs a store with `PendingResetter` (the Postgres store has it). Order holds within one running relay; after a restart, or across replicas, a later entry can overtake one waiting for its retry.
+- `outbox.WithPublishKey(key)` — publishes by key with a rolling claim: a key's entries in order, up to `WithMaxConcurrentPublishes` keys at once, more claimed as soon as half the batch window is done, so a slow key holds back no other; a failed entry holds back the rest of its key until its retry. Needs a store with `PendingResetter` (the Postgres store has it). Order holds within one running relay; after a restart, or across replicas, a later entry can overtake one waiting for its retry.
 
 ## Common mistakes
 

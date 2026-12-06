@@ -56,7 +56,11 @@ outbox table is growing toward bloat.
    can absorb the throughput before scaling. Values above 1 alone do not
    preserve order; add `outbox.WithPublishKey(key)` for routes whose
    consumers need order per key, which publishes n keys at once and
-   each key in order.
+   each key in order. With a key function, a slow key no longer holds
+   back the others: the relay claims more as soon as half its window
+   (`WithBatchSize`) is done. If the backlog still grows, look for one
+   key with many entries in a row (its publishes are serial by design)
+   and for a slow publisher dependency (database pool, broker).
 5. For the critical alert (pending > 10k): consider draining a
    subset of consumers if delivery order isn't strictly required,
    or page the team responsible for downstream consumers.

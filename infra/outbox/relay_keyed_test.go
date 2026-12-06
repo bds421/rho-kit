@@ -225,10 +225,10 @@ func TestRelay_PublishKeyFailureHoldsBackOnlyItsKey(t *testing.T) {
 	})
 }
 
-// TestRelay_PublishKeyHoldsAcrossBatches: the next batch claims a later
+// TestRelay_PublishKeyHoldsAcrossClaims: a later claim takes a later
 // entry of a held key before the failed entry is due. It is held back too,
-// so the key's order holds across batches.
-func TestRelay_PublishKeyHoldsAcrossBatches(t *testing.T) {
+// so the key's order holds across claims.
+func TestRelay_PublishKeyHoldsAcrossClaims(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &resetterStore{}
 		ids := seedKeyed(t, store, "a", "a", "b", "a", "b", "b")
@@ -242,8 +242,8 @@ func TestRelay_PublishKeyHoldsAcrossBatches(t *testing.T) {
 		stop := startRelay(t, relay)
 		defer stop()
 
-		// Batch one: a-0 fails, a-1 is held, b-0 goes out; the full batch
-		// drains on. Batch two: a-2 is held by the key's hold.
+		// Claim one: a-0 fails, a-1 is held, b-0 goes out. A later claim takes
+		// a-2, which the key's hold holds back too.
 		synctest.Wait()
 		published, _ := pub.snapshot()
 		assert.Empty(t, keyOrder(published, "a"))
@@ -268,10 +268,10 @@ func TestRelay_PublishKeyHoldsAcrossBatches(t *testing.T) {
 	})
 }
 
-// TestRelay_PublishKeyPermanentFailureHoldsOnlyTheBatch: an entry that
-// fails for good holds back the rest of its key only for this batch; they
-// are due at once and go out on the next poll.
-func TestRelay_PublishKeyPermanentFailureHoldsOnlyTheBatch(t *testing.T) {
+// TestRelay_PublishKeyPermanentFailureHoldsOnlyItsRun: an entry that
+// fails for good holds back only the rest of its key claimed while it ran;
+// they are due at once and go out on the next poll.
+func TestRelay_PublishKeyPermanentFailureHoldsOnlyItsRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &resetterStore{}
 		ids := seedKeyed(t, store, "a", "a")

@@ -20,7 +20,7 @@ func TestRelay_DueHoldIsForgotten(t *testing.T) {
 			"waiting": {failedID: "y", until: now.Add(time.Hour)},
 		},
 	}
-	r.publishByKey(t.Context(), nil, nil)
+	r.dropDueHolds(time.Now()) // as every claim does
 	assert.Equal(t, []string{"waiting"}, keys(r.keyHolds))
 }
 
