@@ -580,8 +580,9 @@ func (s *Store) BeforeCommit(ctx context.Context, fn func(context.Context) error
 // AfterEnd implements [auditlog.TxHooks] over infra/sqldb/pgx: inside
 // pgx.Pool.InTx, a refusal or failure is appended right after the
 // outermost transaction ends, on the connection it released, instead of on
-// a second connection while it holds one. A failed append is returned by
-// that InTx. Outside such a transaction it returns false and the event is
+// a second connection while it holds one. The Logger reports a failed
+// append as a drop and does not return it, so that InTx answers with the
+// transaction's own outcome. Outside such a transaction it returns false and the event is
 // appended at once.
 func (s *Store) AfterEnd(ctx context.Context, fn func(ctx context.Context, committed bool) error) bool {
 	return pgxbackend.AfterEnd(ctx, fn)

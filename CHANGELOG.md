@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.79.1 — 2026-12-06
+
+### observability/auditlog
+
+- **fix: an audit append after the end of a transaction no longer fails a
+  committed change.** A refusal or failure logged inside `Pool.InTx`, and a
+  success deferred by `ErrChainHeadUnknown` or `ErrCannotJoin`, are
+  appended right after the transaction ends. When that append failed (its
+  retry included), the outermost `InTx` returned the error, even though
+  the change had committed: a request answered with an error for it, and a
+  River job retried it. Such a failure is now logged and counted as a drop
+  (`WithDroppedCounter`, `WithOnDrop`) and not returned, so `InTx` answers
+  with the transaction's own outcome. A success appended before the commit
+  still rolls the change back when it fails. Other `pgxbackend.AfterEnd`
+  callers are unchanged.
+
 ## v2.79.0 — 2026-12-06
 
 Breaking for callers of `pgxbackend.AfterEnd` (the function gets the

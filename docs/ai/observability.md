@@ -155,8 +155,13 @@ Inside `infra/sqldb/pgx` `Pool.InTx` (the Postgres store is an
   on the connection it released, so it stays when the change rolls back and
   no second connection is taken while the transaction holds one.
 
-A failed queued append is logged, counted as a drop and returned by that
-`InTx`, joined with the transaction's own error; a crash between the end of
+A failed before-commit append rolls the change back and is returned by
+`InTx`. A failed after-end append (a refusal or failure, or a success
+deferred by `ErrChainHeadUnknown` or `ErrCannotJoin` whose retry fails too)
+is logged and counted as a drop (`WithDroppedCounter`, `WithOnDrop`) but not
+returned: `InTx` answers with the transaction's own outcome, so a request
+does not report a committed change as failed and a job does not retry it.
+Watch the drop counter for these. A crash between the end of
 the transaction and an after-end append loses that entry, and a COMMIT that
 fails, also one whose outcome is unknown because the connection was lost,
 drops an entry queued for after the commit, though the change may have

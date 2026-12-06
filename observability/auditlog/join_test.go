@@ -172,3 +172,23 @@ func TestSuccessWithAnUnknownHeadWaitsForTheCommit(t *testing.T) {
 		t.Fatalf("chain: %v", err)
 	}
 }
+
+// An append after the end that fails is a drop, not an error of the
+// transaction: the change it records has already committed.
+func TestFailedAppendAfterTheEndIsADrop(t *testing.T) {
+	store := &hooksStore{MemoryStore: NewMemoryStore(), inTx: true}
+	logger := newTestLogger(store)
+	if err := logger.LogE(context.Background(), Event{Actor: "a", Action: "refused", Resource: "r", Status: StatusDenied}); err != nil {
+		t.Fatal(err)
+	}
+	_ = logger.Close() // the queued append now fails
+	if len(store.afterEnd) != 1 {
+		t.Fatalf("queued %d", len(store.afterEnd))
+	}
+	if err := store.afterEnd[0](context.Background(), true); err != nil {
+		t.Fatalf("after the end: %v, want nil", err)
+	}
+	if got := logger.DroppedCount(); got != 1 {
+		t.Fatalf("drops = %d, want 1", got)
+	}
+}

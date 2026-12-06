@@ -203,3 +203,27 @@ func TestPostgres_SuccessInRepeatableReadAppendsAfterTheCommit(t *testing.T) {
 	assert.NotContains(t, got, "rolled_back")
 	require.NoError(t, logger.VerifyChain(context.Background()))
 }
+
+// A committed change whose deferred audit appends fail, here because the
+// head stays sealed by a key this replica lacks, still succeeds: each
+// failed append is a drop, and InTx returns the transaction's outcome.
+func TestPostgres_FailedAppendAfterACommitIsADrop(t *testing.T) {
+	ctx := context.Background()
+	pool := guardedPool(t)
+	store := postgresstore.New(pool.Pool())
+	old := auditlog.ChainKey{ID: "1", Key: testChainKey}
+	next := auditlog.ChainKey{ID: "2", Key: bytes.Repeat([]byte("n"), auditlog.MinChainKeyLen)}
+	require.NoError(t, auditlog.New(store, auditlog.WithChainKeys(old), auditlog.WithCursorKey(testCursorKey)).
+		LogE(ctx, event("old", auditlog.StatusSuccess)))
+	work := auditlog.New(store, auditlog.WithChainKeys(next), auditlog.WithCursorKey(testCursorKey))
+
+	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, bump(ctx, pool))
+		require.NoError(t, work.LogE(ctx, event("change.done", auditlog.StatusSuccess)))
+		return work.LogE(ctx, event("change.denied", auditlog.StatusDenied))
+	}))
+	var n int
+	require.NoError(t, pool.Pool().QueryRow(ctx, "SELECT n FROM rows WHERE id = 1").Scan(&n))
+	assert.Equal(t, 1, n, "the change committed")
+	assert.Equal(t, uint64(2), work.DroppedCount(), "the deferred success and the refusal")
+}

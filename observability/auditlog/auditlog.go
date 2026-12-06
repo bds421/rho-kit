@@ -554,8 +554,11 @@ func (l *Logger) Log(ctx context.Context, event Event) {
 //     leaves its refusal or failure on record, and no second connection is
 //     taken while the transaction holds one.
 //
-// A queued append that fails is logged, counted as a drop and returned by
-// the InTx; a crash between the end of the transaction and an after-end
+// A before-commit append that fails rolls the change back and is returned
+// by the InTx. An after-end append that fails is logged and counted as a
+// drop ([WithDroppedCounter], [WithOnDrop]) but not returned: InTx answers
+// with the transaction's own outcome, so a committed change is not
+// reported as failed and retried. A crash between the end of the transaction and an after-end
 // append loses that entry.
 //
 // Outside such a transaction a success event appends inside the
@@ -601,7 +604,12 @@ func (l *Logger) queue(ctx context.Context, hooks TxHooks, event Event) bool {
 			if onlyCommitted && !committed {
 				return nil
 			}
-			return l.appendOutside(withoutJoin(ctx), event)
+			// The transaction has ended: a failed append is reported as a
+			// drop (log, counter, WithOnDrop) and not returned, so InTx
+			// answers with the transaction's own outcome and a committed
+			// change is not taken for a failed one.
+			_ = l.appendOutside(withoutJoin(ctx), event)
+			return nil
 		}
 	}
 	if event.Status != StatusSuccess {
