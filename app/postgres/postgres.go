@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/prometheus/client_golang/prometheus"
@@ -161,10 +162,15 @@ func WithInstance(name string) Option {
 }
 
 // AlternateOf declares a [Named] pool an alternate of the main [Module]'s
-// pool: the same database as the same role, so pgxbackend.WithPool may send
-// the main pool's queries to it. At startup the named pool checks that it
-// reaches the main pool's current_database() and current_user and refuses
-// to start otherwise; register [Module] before it. [Module] panics on it.
+// pool: the same server, database, roles and session defaults, so
+// pgxbackend.WithPool may send the main pool's queries to it. At startup
+// the named pool compares its session with the main pool's
+// (current_database(), current_user, session_user, search_path,
+// default_transaction_read_only, default_transaction_isolation,
+// pg_postmaster_start_time() and pg_is_in_recovery()) and refuses to start
+// on any difference, naming the fields that differ; register [Module]
+// before it. A startup check cannot prevent a later ALTER ROLE, or a SET
+// ROLE by application code on a pooled connection. [Module] panics on it.
 func AlternateOf() Option {
 	return func(c *moduleConfig) {
 		c.alternate = true
@@ -337,9 +343,10 @@ func (m *pgxModule) Init(ctx context.Context, mc app.ModuleContext) error {
 	return nil
 }
 
-// checkAlternate refuses a pool that does not reach the main pool's
-// database as its role: pgxbackend.WithPool would run the main pool's
-// queries elsewhere, or with other rights.
+// checkAlternate refuses a pool whose sessions differ from the main
+// pool's in anything that changes what a query does: pgxbackend.WithPool
+// would run the main pool's queries elsewhere, with other rights or other
+// defaults. The error names the fields that differ, never their values.
 func checkAlternate(ctx context.Context, mc app.ModuleContext, pool *pgxbackend.Pool) error {
 	main, _ := mc.LookupModule(ModuleName).(*pgxModule)
 	if main == nil || main.pool == nil {
@@ -353,18 +360,50 @@ func checkAlternate(ctx context.Context, mc app.ModuleContext, pool *pgxbackend.
 	if err != nil {
 		return err
 	}
-	if got != want {
-		return errors.New("AlternateOf: the pool reaches another database or role than the main pool")
+	var differ []string
+	for i, f := range sessionFields {
+		if got[i] != want[i] {
+			differ = append(differ, f.name)
+		}
+	}
+	if len(differ) > 0 {
+		return fmt.Errorf("AlternateOf: the pool differs from the main pool in %s", strings.Join(differ, ", "))
 	}
 	return nil
 }
 
-// whoAmI is the database and role a pool's connections reach.
-func whoAmI(ctx context.Context, pool *pgxbackend.Pool) ([2]string, error) {
-	var who [2]string
-	err := pool.Pool().QueryRow(ctx, "SELECT current_database(), current_user").Scan(&who[0], &who[1])
-	if err != nil {
-		return who, redact.WrapError("check database and role", err)
+// sessionFields are what an alternate pool's sessions must share with the
+// main pool's: the server, the database, the roles and the defaults that
+// change a query's result or rights.
+var sessionFields = []struct{ name, expr string }{
+	{"current_database", "current_database()"},
+	{"current_user", "current_user"},
+	{"session_user", "session_user"},
+	{"search_path", "current_setting('search_path')"},
+	{"default_transaction_read_only", "current_setting('default_transaction_read_only')"},
+	{"default_transaction_isolation", "current_setting('default_transaction_isolation')"},
+	{"pg_postmaster_start_time", "pg_postmaster_start_time()::text"},
+	{"pg_is_in_recovery", "pg_is_in_recovery()::text"},
+}
+
+// whoAmIQuery reads sessionFields in one round trip.
+var whoAmIQuery = func() string {
+	exprs := make([]string, len(sessionFields))
+	for i, f := range sessionFields {
+		exprs[i] = f.expr
+	}
+	return "SELECT " + strings.Join(exprs, ", ")
+}()
+
+// whoAmI reads sessionFields on one of the pool's connections.
+func whoAmI(ctx context.Context, pool *pgxbackend.Pool) ([]string, error) {
+	who := make([]string, len(sessionFields))
+	dest := make([]any, len(who))
+	for i := range who {
+		dest[i] = &who[i]
+	}
+	if err := pool.Pool().QueryRow(ctx, whoAmIQuery).Scan(dest...); err != nil {
+		return nil, redact.WrapError("check the pool's session", err)
 	}
 	return who, nil
 }

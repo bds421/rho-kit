@@ -29,9 +29,13 @@
   the health check `postgres-<name>` and labels its metrics with the
   instance `<name>`, never the main pool's `primary`. It takes no
   migrations and closes after the background tasks that use it. With
-  `AlternateOf()` it checks at startup that it reaches the main pool's
-  `current_database()` as its `current_user` and refuses to start
-  otherwise, which `pgxbackend.WithPool(ctx, main, named)` requires.
+  `AlternateOf()` it compares its session with the main pool's at startup
+  (database, `current_user`, `session_user`, `search_path`, the default
+  read-only and isolation settings, the server's start time and recovery
+  state) and refuses to start on any difference, naming the fields, which
+  `pgxbackend.WithPool(ctx, main, named)` requires. A later `ALTER ROLE`,
+  or a `SET ROLE` by application code on a pooled connection, is beyond a
+  startup check.
 
 ### runtime/lifecycle
 
@@ -41,7 +45,8 @@
   `Start`; `Start` then ran after `Stop`, and a component whose `Start`
   waits for a later `Stop` (a server that shuts down before it listens)
   blocked `Run` for good. The Runner now records the stop under a lock and
-  skips `Start` for a component already stopped.
+  skips `Start` for a component already stopped. A Runner runs once: a
+  component it stopped stays stopped.
 
 ## v2.81.0 — 2026-12-06
 

@@ -315,8 +315,10 @@ type poolRedirect struct {
 // to must reach the same database as the same role as from (app/postgres
 // Named with AlternateOf checks that at startup): every query through from
 // runs on to with to's rights. Use the ctx for background work only and
-// never let it reach request handling. Returns ctx unchanged when from or
-// to is nil or they are the same pool.
+// never let it reach request handling. Several calls on one ctx stack
+// pairs, each looked up once and not passed on: with A to B and B to C, a
+// query on A runs on B. Returns ctx unchanged when from or to is nil or
+// they are the same pool.
 func WithPool(ctx context.Context, from, to *Pool) context.Context {
 	if from == nil || to == nil || from == to {
 		return ctx

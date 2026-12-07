@@ -186,7 +186,9 @@ func (r *Runner) AddFunc(name string, fn func(ctx context.Context) error) *Runne
 // Run starts all components and blocks until a signal is received or a
 // component exits. Any component exit initiates coordinated shutdown; a
 // non-nil component error is returned. On shutdown, all components are
-// stopped in reverse registration order.
+// stopped in reverse registration order. A Runner runs once: a component
+// it stopped stays stopped, so a second Run starts none of them; build a
+// new Runner instead.
 func (r *Runner) Run(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("lifecycle: Run requires a non-nil context")

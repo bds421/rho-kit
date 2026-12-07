@@ -372,10 +372,16 @@ app.New("svc", version, cfg.BaseConfig).
   nothing nested in it takes a second connection (`RefuseNestedAcquire`
   checks each pool).
 - `to` runs `from`'s queries with its own rights. `postgres.AlternateOf()`
-  makes the named pool check at startup that it reaches the main pool's
-  `current_database()` as its `current_user`, and refuse to start
-  otherwise. Use the ctx for background work only; it must never reach
-  request handling.
+  makes the named pool compare its session with the main pool's at
+  startup (`current_database()`, `current_user`, `session_user`,
+  `search_path`, `default_transaction_read_only`,
+  `default_transaction_isolation`, `pg_postmaster_start_time()`,
+  `pg_is_in_recovery()`) and refuse to start on any difference, naming
+  the fields. A startup check cannot prevent a later `ALTER ROLE`, or a
+  `SET ROLE` by application code on a pooled connection. Use the ctx for
+  background work only; it must never reach request handling.
+- Several `WithPool` calls on one ctx stack pairs, each looked up once:
+  with A→B and B→C, a query on A runs on B, not on C.
 - A named pool is the module `postgres-<name>`, published under
   `postgres.NamedResourceKey(name)`, with the health check
   `postgres-<name>` and the metrics instance `<name>` (never `primary`);
