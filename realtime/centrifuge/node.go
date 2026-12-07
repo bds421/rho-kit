@@ -473,7 +473,7 @@ func (n *Node) applyConnectPolicy(ctx context.Context, e cfg.ConnectEvent, claim
 	claimsCopy.Permissions = slices.Clone(claims.Permissions)
 	policy, err := n.connectPolicy(ctx, e, claimsCopy)
 	if err != nil {
-		return ConnectionPolicyReply{}, 0, cfg.DisconnectPermissionDenied
+		return ConnectionPolicyReply{}, 0, n.refusal(ctx, "connect", err, cfg.DisconnectPermissionDenied)
 	}
 	expiry, err := boundedPolicyExpiry(ctx, claims.ExpiresAt, policy, time.Now())
 	if err != nil {
@@ -582,8 +582,11 @@ func (n *Node) authorizeChannel(client *cfg.Client, channel string, authorizer C
 		ev.UserID = client.UserID()
 	}
 	if err := authorizer(ctx, ev); err != nil {
-		// Map caller errors to permission-denied so clients never see
-		// raw internal error text; log the detail for operators.
+		// Clients never see raw internal error text; operators get the
+		// detail in the log.
+		if errors.Is(err, ErrUnavailable) {
+			return n.refusal(ctx, "channel authorization", err, cfg.ErrorPermissionDenied)
+		}
 		n.logger.WarnContext(ctx, "centrifuge: channel authorization denied",
 			redact.String("channel", channel),
 			redact.String("user_id", ev.UserID),
@@ -750,4 +753,15 @@ func (c *config) nativeConfig(logger *slog.Logger) cfg.Config {
 		nativeConfig.Metrics.ChannelNamespaceCacheSize = -1
 	}
 	return nativeConfig
+}
+
+// refusal is the reply to a policy or authorizer error: denied for a
+// refusal, the temporary internal error for a decision that could not be
+// made ([ErrUnavailable]), on which the client tries again.
+func (n *Node) refusal(ctx context.Context, decision string, err, denied error) error {
+	if !errors.Is(err, ErrUnavailable) {
+		return denied
+	}
+	n.logger.WarnContext(ctx, "centrifuge: "+decision+" undecided, the client tries again", redact.Error(err))
+	return cfg.ErrorInternal
 }

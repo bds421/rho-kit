@@ -2,6 +2,7 @@ package centrifuge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -54,12 +55,22 @@ type ChannelAuthEvent struct {
 // ChannelAuthorizer decides whether a connected client may subscribe
 // to or publish on a channel. Return nil to allow; any non-nil error
 // denies the operation (mapped to centrifuge's permission-denied error
-// for clients). The authorizer MUST be safe for concurrent use.
+// for clients). An error wrapping [ErrUnavailable] is no denial: the
+// client gets a temporary error and subscribes again after its backoff. The authorizer MUST be safe for concurrent use.
 //
 // Without an authorizer (and without [WithOpenChannelsUnsafe]), the kit
 // denies every client subscribe/publish — preserving centrifuge's
 // secure-by-default posture while still emitting metrics.
 type ChannelAuthorizer func(ctx context.Context, e ChannelAuthEvent) error
+
+// ErrUnavailable marks a policy or authorizer error as a decision that could
+// not be made (a store or service that did not answer), not a refusal. Any
+// other error refuses for good: SDKs do not reconnect, refresh or subscribe
+// again after a permission denied, so one failed lookup would end a client's
+// realtime until the page reloads. With ErrUnavailable the client gets the
+// temporary internal error (100) and tries again after its backoff. Wrap it
+// with the cause: fmt.Errorf("%w: %w", centrifuge.ErrUnavailable, err).
+var ErrUnavailable = errors.New("realtime/centrifuge: decision unavailable")
 
 // VerifiedConnectPolicy runs after mandatory JWT verification. Claims are a
 // value copy; the authenticated subject cannot be replaced by the policy.

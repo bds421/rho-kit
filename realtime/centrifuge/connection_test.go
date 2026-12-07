@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -322,5 +323,64 @@ func TestExpiredRefreshTokenGetsTemporaryTokenExpired(t *testing.T) {
 	socketCommand(t, ctx, conn, map[string]any{"id": 4, "refresh": map[string]any{"token": signOther(fixtureSubject, expired)}})
 	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusCode(cfg.DisconnectInvalidToken.Code) {
 		t.Fatalf("refresh token with a bad signature: %v, want close %d", err, cfg.DisconnectInvalidToken.Code)
+	}
+}
+
+// A policy that could not decide answers the temporary internal error, on
+// which SDKs try again; a refusal stays terminal.
+func TestUndecidedPolicyIsTemporaryAndARefusalTerminal(t *testing.T) {
+	provider, signUntil := fixtureTokenSigner(t)
+	undecided := fmt.Errorf("%w: %w", ErrUnavailable, errors.New("store busy"))
+	var answer atomic.Pointer[error]
+	policy := func() (ConnectionPolicyReply, error) {
+		if err := answer.Load(); err != nil {
+			return ConnectionPolicyReply{}, *err
+		}
+		return ConnectionPolicyReply{}, nil
+	}
+	node, err := NewNode(WithJWTAuth(provider), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		WithVerifiedConnectPolicy(func(context.Context, cfg.ConnectEvent, jwtutil.Claims) (ConnectionPolicyReply, error) {
+			return policy()
+		}),
+		WithVerifiedRefreshPolicy(func(context.Context, Connection, cfg.RefreshEvent, jwtutil.Claims) (ConnectionPolicyReply, error) {
+			return policy()
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := signUntil(fixtureSubject, time.Now().Add(time.Hour))
+	temporary := func(reply socketReply) bool {
+		return reply.Error != nil && reply.Error.Code == int(cfg.ErrorInternal.Code) && reply.Error.Temporary
+	}
+
+	answer.Store(&undecided)
+	conn, ctx := fixtureSocket(t, node)
+	socketCommand(t, ctx, conn, map[string]any{"id": 1, "connect": map[string]any{"token": token}})
+	if reply := readSocketReply(t, ctx, conn, 1); !temporary(reply) {
+		t.Fatalf("undecided connect: %+v, want temporary internal error", reply.Error)
+	}
+
+	answer.Store(nil)
+	conn, ctx = fixtureSocket(t, node)
+	socketCommand(t, ctx, conn, map[string]any{"id": 1, "connect": map[string]any{"token": token}})
+	if reply := readSocketReply(t, ctx, conn, 1); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	answer.Store(&undecided)
+	socketCommand(t, ctx, conn, map[string]any{"id": 2, "refresh": map[string]any{"token": token}})
+	if reply := readSocketReply(t, ctx, conn, 2); !temporary(reply) {
+		t.Fatalf("undecided refresh: %+v, want temporary internal error", reply.Error)
+	}
+	answer.Store(nil)
+	socketCommand(t, ctx, conn, map[string]any{"id": 3, "refresh": map[string]any{"token": token}})
+	if reply := readSocketReply(t, ctx, conn, 3); reply.Error != nil {
+		t.Fatalf("refresh after an undecided one: %+v", reply.Error)
+	}
+
+	refused := errors.New("not a member")
+	answer.Store(&refused)
+	socketCommand(t, ctx, conn, map[string]any{"id": 4, "refresh": map[string]any{"token": token}})
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusCode(cfg.DisconnectPermissionDenied.Code) {
+		t.Fatalf("refused refresh: %v, want close %d", err, cfg.DisconnectPermissionDenied.Code)
 	}
 }

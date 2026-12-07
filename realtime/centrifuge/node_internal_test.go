@@ -210,3 +210,16 @@ func TestExtractBearer(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthorizeChannel_UndecidedIsTemporary(t *testing.T) {
+	n := &Node{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	auth := func(context.Context, ChannelAuthEvent) error {
+		return fmt.Errorf("%w: %w", ErrUnavailable, errors.New("store busy"))
+	}
+	err := n.authorizeChannel(nil, "user:1", auth)
+	if !errors.Is(err, cfg.ErrorInternal) {
+		t.Fatalf("undecided authorizer: got %v, want ErrorInternal", err)
+	}
+}
