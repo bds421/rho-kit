@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bds421/rho-kit/httpx/v2"
+	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
 	"github.com/bds421/rho-kit/resilience/v2/bulkhead"
 )
 
@@ -21,9 +22,9 @@ const defaultRetryAfter = time.Second
 const maxRetryAfter = 24 * time.Hour
 
 // DefaultPrefetch is how much of a body [Middleware] reads before it
-// takes a slot unless [WithPrefetch] says otherwise: the body of most
-// JSON calls.
-const DefaultPrefetch = 64 << 10
+// takes a slot unless [WithPrefetch] says otherwise: the whole body of a
+// JSON call (the kit's 1 MiB body limit for JSON APIs).
+const DefaultPrefetch = 1 << 20
 
 // Option configures [Middleware].
 type Option func(*config)
@@ -31,11 +32,8 @@ type Option func(*config)
 type config struct {
 	retryAfter time.Duration
 	prefetch   int64
-	// prefetching bounds the prefetches at once (WithMaxPrefetching); 0
-	// is the bulkhead's capacity.
-	prefetching int
-	exempt      []func(*http.Request) bool
-	writeError  func(w http.ResponseWriter, r *http.Request, status int, message string)
+	exempt     []func(*http.Request) bool
+	writeError func(w http.ResponseWriter, r *http.Request, status int, message string)
 }
 
 // WithRetryAfter sets the Retry-After of a refused request, rounded up
@@ -71,12 +69,16 @@ func WithExempt(exempt func(*http.Request) bool) Option {
 	return func(c *config) { c.exempt = append(c.exempt, exempt) }
 }
 
-// WithPrefetch sets how many bytes of a body are read before the request
-// takes a slot (default [DefaultPrefetch]); 0 reads none. A client that
-// trickles its body then waits for it without holding a slot; bound how
-// long with the stack's body deadline. The bytes read are held in memory
-// until the handler reads them; WithMaxPrefetching bounds how many requests
-// hold them at once. Panics if n is negative.
+// WithPrefetch sets how much of a body is read before the request takes
+// a slot (default [DefaultPrefetch]); 0 reads none. Set it to the largest
+// body an ordinary route takes, so a body is in before its request holds
+// a slot: a client that sends its body slowly then holds none. What it
+// reads is held in memory, growing as bytes arrive, never on what
+// Content-Length announces; the stack's body deadline
+// ([stack.WithBodyDeadline]) bounds how long a client may take. The rest
+// of a larger body is read while the request holds its slot, under that
+// deadline started over, so it must arrive at the minimum rate. Panics if
+// n is negative.
 func WithPrefetch(n int64) Option {
 	if n < 0 {
 		panic("middleware/inflight: WithPrefetch requires n >= 0")
@@ -84,28 +86,16 @@ func WithPrefetch(n int64) Option {
 	return func(c *config) { c.prefetch = n }
 }
 
-// WithMaxPrefetching bounds how many requests read their body before a
-// slot at once (default: the bulkhead's capacity), so prefetches hold at
-// most n times the prefetch in memory. A request with a body beyond them
-// is refused with 503 and Retry-After; a request without a body does not
-// count. Panics if n is not positive.
-func WithMaxPrefetching(n int) Option {
-	if n <= 0 {
-		panic("middleware/inflight: WithMaxPrefetching requires n > 0")
-	}
-	return func(c *config) { c.prefetching = n }
-}
-
 // Middleware runs each request while it holds a slot of slots and
 // refuses it with 503 and Retry-After when none frees within the
 // bulkhead's wait or before the request's deadline, or when as many as
-// the bulkhead's queue allows already wait. Before it waits, it reads up
-// to the prefetch of the body ([WithPrefetch]), so a body that arrives
-// slowly holds no slot while it arrives. A request whose client went away
-// while it waited gets no answer. The slot is held until the handler
-// returns, a panic included. Panics if slots is nil, or if it lets
-// callers wait without a cap on how many ([bulkhead.WithMaxQueue]):
-// under overload they would pile up for the whole wait.
+// the bulkhead's queue allows already wait. Before it waits, it reads the
+// body up to the prefetch ([WithPrefetch]), so a body that arrives slowly
+// holds no slot while it arrives. A request whose client went away while
+// it waited gets no answer. The slot is held until the handler returns, a
+// panic included. Panics if slots is nil, or if it lets callers wait
+// without a cap on how many ([bulkhead.WithMaxQueue]): under overload
+// they would pile up for the whole wait.
 func Middleware(slots *bulkhead.Bulkhead, opts ...Option) func(http.Handler) http.Handler {
 	if slots == nil {
 		panic("middleware/inflight: Middleware requires a bulkhead")
@@ -120,26 +110,21 @@ func Middleware(slots *bulkhead.Bulkhead, opts ...Option) func(http.Handler) htt
 		}
 		opt(&cfg)
 	}
-	if cfg.prefetching == 0 {
-		cfg.prefetching = slots.Capacity()
-	}
 	l := &limiter{
-		config:      cfg,
-		slots:       slots,
-		prefetching: make(chan struct{}, cfg.prefetching),
-		retryAfter:  strconv.FormatInt(int64((cfg.retryAfter+time.Second-1)/time.Second), 10),
+		config:     cfg,
+		slots:      slots,
+		retryAfter: strconv.FormatInt(int64((cfg.retryAfter+time.Second-1)/time.Second), 10),
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serve(next, w, r) })
 	}
 }
 
-// limiter is one Middleware: its settings, slots and prefetches.
+// limiter is one Middleware: its settings and slots.
 type limiter struct {
 	config
-	slots       *bulkhead.Bulkhead
-	prefetching chan struct{}
-	retryAfter  string
+	slots      *bulkhead.Bulkhead
+	retryAfter string
 }
 
 func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
@@ -147,45 +132,24 @@ func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Reques
 		next.ServeHTTP(w, r)
 		return
 	}
-	if !l.read(r) {
-		l.refuse(w, r)
-		return
+	if l.prefetch > 0 && r.Body != nil && r.Body != http.NoBody {
+		prefetch(r, l.prefetch)
 	}
 	release, err := l.slots.Acquire(r.Context())
 	if errors.Is(err, context.Canceled) {
 		return // the client is gone; nobody reads an answer
 	}
 	if err != nil {
-		l.refuse(w, r)
+		w.Header().Set("Retry-After", l.retryAfter)
+		l.writeError(w, r, http.StatusServiceUnavailable, "server busy")
 		return
 	}
 	defer release()
 	next.ServeHTTP(w, r)
 }
 
-// read prefetches r's body, or reports false when as many requests as
-// allowed already read theirs.
-func (l *limiter) read(r *http.Request) bool {
-	if l.prefetch == 0 || !hasBody(r) {
-		return true
-	}
-	select {
-	case l.prefetching <- struct{}{}:
-		defer func() { <-l.prefetching }()
-		prefetch(r, l.prefetch)
-		return true
-	default:
-		return false
-	}
-}
-
-func (l *limiter) refuse(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Retry-After", l.retryAfter)
-	l.writeError(w, r, http.StatusServiceUnavailable, "server busy")
-}
-
-func (c *config) isExempt(r *http.Request) bool {
-	for _, exempt := range c.exempt {
+func (l *limiter) isExempt(r *http.Request) bool {
+	for _, exempt := range l.exempt {
 		if exempt(r) {
 			return true
 		}
@@ -193,30 +157,39 @@ func (c *config) isExempt(r *http.Request) bool {
 	return false
 }
 
-func hasBody(r *http.Request) bool { return r.Body != nil && r.Body != http.NoBody }
-
-// initialPrefetch is the buffer a prefetch starts with; it grows as bytes
-// arrive, never on what Content-Length announces.
+// initialPrefetch is the buffer a prefetch starts with; it doubles as
+// bytes arrive, up to the prefetch, never on what Content-Length
+// announces.
 const initialPrefetch = 4 << 10
 
-// prefetch reads up to n bytes of r's body and puts them back in front
-// of the rest. A read error (a deadline, a body over its limit) is kept
-// for the handler, which reads it after the bytes that came.
+// prefetch reads r's body up to n bytes and puts them back in front of
+// the rest. A read error (a deadline, a body over its limit) is kept for
+// the handler, which reads it after the bytes that came. If more may
+// follow, the body deadline starts over for the rest.
 func prefetch(r *http.Request, n int64) {
-	size := min(n, initialPrefetch)
-	if r.ContentLength >= 0 && r.ContentLength < size {
-		size = r.ContentLength + 1 // +1 to see EOF without growing
+	body := r.Body
+	buf := make([]byte, 0, min(n, initialPrefetch))
+	var err error
+	for int64(len(buf)) < n && err == nil {
+		if len(buf) == cap(buf) {
+			grown := make([]byte, len(buf), min(2*int64(cap(buf)), n))
+			copy(grown, buf)
+			buf = grown
+		}
+		var k int
+		k, err = body.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+k]
 	}
-	buf := bytes.NewBuffer(make([]byte, 0, size))
-	_, err := buf.ReadFrom(io.LimitReader(r.Body, n))
-	rest := r.Body
+	rest := io.Reader(body)
 	switch {
+	case errors.Is(err, io.EOF):
+		rest = eof{}
 	case err != nil:
-		rest = &failed{err: err, Closer: r.Body}
-	case int64(buf.Len()) < n:
-		rest = &failed{err: io.EOF, Closer: r.Body}
+		rest = &failed{err: err}
+	default:
+		stack.RestartBodyDeadline(body)
 	}
-	r.Body = &replay{Reader: io.MultiReader(buf, rest), Closer: r.Body}
+	r.Body = &replay{Reader: io.MultiReader(bytes.NewReader(buf), rest), Closer: body}
 }
 
 // replay reads the prefetched bytes, then the rest of the body.
@@ -225,11 +198,13 @@ type replay struct {
 	io.Closer
 }
 
-// failed is a body that has ended, by EOF or an error.
-type failed struct {
-	err error
-	io.Closer
-}
+// eof is a body that has ended.
+type eof struct{}
+
+func (eof) Read([]byte) (int, error) { return 0, io.EOF }
+
+// failed is a body that ended with err.
+type failed struct{ err error }
 
 func (f *failed) Read([]byte) (int, error) { return 0, f.err }
 

@@ -61,12 +61,17 @@ func (cfg *Config) ordinary(next http.Handler) http.Handler {
 			return
 		}
 		rc := http.NewResponseController(w)
-		r.Body = &budgetBody{ReadCloser: r.Body, budget: &transferBudget{
+		body := &budgetBody{ReadCloser: r.Body, budget: &transferBudget{
 			idle: idle, minRate: minRate, end: time.Now().Add(bodyEnd(r, request)), set: rc.SetReadDeadline, now: time.Now,
 		}}
+		r.Body = body
 		// What net/http still reads after the handler (the drain of an
-		// unread body) waits at most idle, as after a streaming route.
-		defer func() { _ = rc.SetReadDeadline(time.Now().Add(idle)) }()
+		// unread body) waits at most idle, as after a streaming route; a
+		// handler the timeout left behind reads no more.
+		defer func() {
+			body.ended.Store(true)
+			_ = rc.SetReadDeadline(time.Now().Add(idle))
+		}()
 		next.ServeHTTP(w, r)
 	})
 }

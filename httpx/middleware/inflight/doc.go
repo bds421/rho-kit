@@ -11,9 +11,9 @@
 // (WithMaxQueue).
 //
 // A slot should bound work, not a client's pace. Middleware reads the
-// first bytes of a body before it takes a slot ([WithPrefetch]), so a
-// client that trickles its body holds none; the stack's body deadline
-// (stack.WithBodyDeadline) bounds how long it may trickle. Mount the
+// body before it takes a slot ([WithPrefetch]), so a client that sends
+// its body slowly holds none; the stack's body deadline
+// (stack.WithBodyDeadline) bounds how slowly it may send. Mount the
 // middleware after the rate limit, so a client over its limit is refused
 // before it waits for a slot: app/http.WithInFlightLimit puts it there.
 // Long-lived requests (WebSocket connections, uploads and downloads,

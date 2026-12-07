@@ -27,3 +27,19 @@ func TestPrefetchGrowsAsBytesArrive(t *testing.T) {
 		t.Errorf("body %q, %v", got, err)
 	}
 }
+
+// A body beyond the prefetch reaches the handler whole.
+func TestPrefetchHandsALargerBodyOnWhole(t *testing.T) {
+	const n = 100 << 10
+	body := strings.Repeat("x", 3*n)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	prefetch(req, n)
+	r, ok := req.Body.(*replay)
+	if !ok {
+		t.Fatalf("body %T", req.Body)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != body {
+		t.Fatalf("body of %d bytes, %v", len(got), err)
+	}
+}

@@ -132,7 +132,6 @@ func TestMiddleware_PanicsOnMisconfiguration(t *testing.T) {
 	assert.Panics(t, func() { inflight.WithErrorWriter(nil) })
 	assert.Panics(t, func() { inflight.WithExempt(nil) })
 	assert.Panics(t, func() { inflight.WithPrefetch(-1) })
-	assert.Panics(t, func() { inflight.WithMaxPrefetching(0) })
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1), nil) })
 }
 
@@ -239,28 +238,3 @@ func TestMiddleware_ExemptRequestsTakeNoSlot(t *testing.T) {
 	}
 }
 
-func TestMiddleware_MaxPrefetchingRefusesBodiesBeyondIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := inflight.Middleware(bulkhead.New("api", 4), inflight.WithMaxPrefetching(1))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.WriteHeader(http.StatusNoContent)
-		}))
-		body, send := io.Pipe()
-		done := make(chan int)
-		go func() {
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", body))
-			done <- rec.Code
-		}()
-		synctest.Wait()
-
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{}")))
-		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "a second body while one is read")
-		assert.Equal(t, "1", rec.Header().Get("Retry-After"))
-		assert.Equal(t, http.StatusNoContent, serve(h).Code, "a request without a body reads none")
-
-		require.NoError(t, send.Close())
-		assert.Equal(t, http.StatusNoContent, <-done)
-	})
-}

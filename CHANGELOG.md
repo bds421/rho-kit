@@ -5,34 +5,35 @@
 ### app/http
 
 - **feat!: `WithInFlightLimit(slots, opts...)` replaces
-  `stack.WithInFlightLimit` and takes the slot after the rate limit.** The
-  limit runs at the new phase `app.PhaseInFlight`, between the rate limit
-  and the signed-request check, so a client over its limit is refused
-  before it waits for a slot. In the stack, a slot was taken before the
-  rate limit and before the body arrived: a few addresses posting slowly
-  within their allowance held every slot, and everyone else got 503. Only
-  ordinary requests count (`stack.IsOrdinary`); a second
-  `WithInFlightLimit` gives other requests a limit of their own. The
-  Builder panics when the wait is not shorter than the stack's timeout,
-  the default stack is off or no `stack.WithBodyDeadline` bounds the
-  bodies the limit reads before a slot.
+  `stack.WithInFlightLimit` and takes the slot after the rate limit and
+  after the body.** In the stack, a slot was taken before the rate limit
+  and before the body arrived: a few addresses posting slowly within
+  their allowance held every slot, and everyone else got 503.
+  - The limit runs at the new phase `app.PhaseInFlight`, between the rate
+    limit and the signed-request check, so a client over its limit is
+    refused before it waits for a slot.
+  - It reads the body before the request takes a slot
+    (`inflight.WithPrefetch`, 1 MiB by default), so a client that sends
+    its body slowly holds none. The buffer grows as bytes arrive, never
+    on the announced Content-Length. The rest of a larger body is read
+    while the request holds its slot, under the body deadline started
+    over (`stack.RestartBodyDeadline`).
+  - Only ordinary requests count (`stack.IsOrdinary`); `inflight.WithExempt`
+    passes others, and a second `WithInFlightLimit` gives them a limit of
+    their own.
+  - The Builder panics when the wait is not shorter than the stack's
+    timeout, the default stack is off, or no `stack.WithBodyDeadline` with
+    a minimum rate bounds the bodies.
 
 ### httpx
 
-- **feat: the in-flight limit reads the first bytes of a body before it
-  takes a slot** (`inflight.WithPrefetch`, 64 KiB by default), so a client
-  that trickles its body holds no slot. The buffer grows as bytes arrive,
-  never on the announced Content-Length, and at most as many requests as
-  there are slots read at once (`inflight.WithMaxPrefetching`); a body
-  beyond them is refused with 503. `inflight.WithExempt` passes requests
-  without a slot.
 - **feat: `stack.WithBodyDeadline(idle, minRate)` bounds how the body of an
   ordinary request arrives**, as a streaming route's `Idle` and `MinRate`
   do: each read waits at most `idle`, all together `idle + bytes/minRate`.
-  The deadline is armed only while a read waits; all reads end by the
+  The deadline is armed only while a read waits. All reads end by the
   request's timeout or the server's `ReadTimeout`, whichever comes first
-  (30 s without either), and what net/http reads after the handler waits
-  at most `idle`.
+  (30 s without either). What net/http reads after the handler waits at
+  most `idle`, and a handler the timeout left behind reads no more.
 - **feat: `stack.IsOrdinary(r)`** tells middleware inside the stack whether
   a request runs under the buffering timeout (not a WebSocket upgrade,
   static read or streaming route), and `stack.Resolve(opts...)` returns

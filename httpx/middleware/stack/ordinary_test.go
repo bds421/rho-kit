@@ -167,3 +167,38 @@ func TestBodyBudgetHasAFiniteEnd(t *testing.T) {
 		})
 	}
 }
+
+// Bytes read before a restart earn the rest no time at the minimum rate.
+func TestRestartBodyDeadlineForgetsWhatWasRead(t *testing.T) {
+	body := &budgetBody{ReadCloser: io.NopCloser(strings.NewReader("abcdef")), budget: &transferBudget{
+		idle: time.Second, minRate: 1, end: time.Now().Add(time.Hour), set: func(time.Time) error { return nil }, now: time.Now,
+	}}
+	if _, err := io.ReadFull(body, make([]byte, 3)); err != nil {
+		t.Fatal(err)
+	}
+	RestartBodyDeadline(body)
+	if body.budget.moved != 0 || body.budget.spent != 0 {
+		t.Errorf("moved %d, spent %v after the restart", body.budget.moved, body.budget.spent)
+	}
+	RestartBodyDeadline(strings.NewReader("no budget")) // left alone
+}
+
+// A handler the timeout left behind cannot read on, so it cannot set the
+// read deadline of the connection's next request.
+func TestBodyIsNotReadAfterTheHandler(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var kept io.Reader
+	h := Default(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		kept = r.Body
+		w.WriteHeader(http.StatusNoContent)
+	}), logger, WithoutMetrics(), WithoutTimeout(), WithBodyDeadline(time.Second, 1))
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/orders", strings.NewReader("body")))
+	set := len(rec.read)
+	if _, err := kept.Read(make([]byte, 4)); !errors.Is(err, http.ErrBodyReadAfterClose) {
+		t.Errorf("late read: %v", err)
+	}
+	if len(rec.read) != set {
+		t.Errorf("a late read set a deadline")
+	}
+}

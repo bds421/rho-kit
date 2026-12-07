@@ -277,19 +277,21 @@ func WithDrainTimeout(d time.Duration) Option {
 // ([stack.IsOrdinary]) run at once with [inflight.Middleware] on slots,
 // at [app.PhaseInFlight]: after the rate limit, so a client over its
 // limit is refused before it waits, and after the middleware read the
-// first bytes of the body ([inflight.WithPrefetch]), so a client that
-// trickles its body holds no slot; bound how long it may trickle with
-// [stack.WithBodyDeadline]. WebSocket upgrades, static reads and
+// body ([inflight.WithPrefetch]), so a client that sends its body slowly
+// holds no slot. [stack.WithBodyDeadline] bounds how slowly: the body
+// must come at its minimum rate, before the slot and, for the rest of a
+// body larger than the prefetch, while the request holds it. An
+// anonymous request's body is read before authentication refuses it;
+// the rate limit bounds how many. WebSocket upgrades, static reads and
 // streaming routes take no slot; exempt other long requests with
 // [inflight.WithExempt], or give them a limit of their own with a second
 // WithInFlightLimit. Size slots to what the server and its database serve
 // at once; [bulkhead.WithMetrics] exports the requests in flight and the
 // ones refused. The bulkhead's wait must be shorter than the stack's
 // timeout, which would otherwise answer first and hide the refusal; the
-// default stack must be on, which marks the ordinary requests; and
-// [stack.WithBodyDeadline] must bound the bodies the limit reads before a
-// slot: the Builder panics otherwise. Panics as [inflight.Middleware]
-// does.
+// default stack must be on, which marks the ordinary requests; and a body
+// deadline with a minimum rate must be set: the Builder panics
+// otherwise. Panics as [inflight.Middleware] does.
 func WithInFlightLimit(slots *bulkhead.Bulkhead, opts ...inflight.Option) Option {
 	all := append([]inflight.Option{inflight.WithExempt(notOrdinary)}, opts...)
 	limit := inFlightLimit{slots: slots, middleware: inflight.Middleware(slots, all...)}
@@ -363,10 +365,11 @@ func (m *httpModule) PublicMiddleware() []app.PhasedMiddleware {
 		panic("app/http: WithInFlightLimit needs the default stack, which marks the ordinary requests")
 	}
 	stacked := stack.Resolve(m.cfg.stackOpts...)
-	if stacked.BodyIdle <= 0 {
-		// The limit reads bodies before a slot; without a body deadline a
-		// client could keep a prefetch open for the server's ReadTimeout.
-		panic("app/http: WithInFlightLimit needs stack.WithBodyDeadline")
+	if stacked.BodyIdle <= 0 || stacked.BodyMinRate <= 0 {
+		// The limit reads bodies before a slot, and the rest of a larger
+		// one while it holds it: without a deadline and a minimum rate, a
+		// client could trickle either for the server's ReadTimeout.
+		panic("app/http: WithInFlightLimit needs stack.WithBodyDeadline with a minimum rate")
 	}
 	out := make([]app.PhasedMiddleware, 0, len(m.cfg.inFlight))
 	for _, limit := range m.cfg.inFlight {
