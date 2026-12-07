@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.85.0 — 2026-12-07
+
+### httpx
+
+- **feat: `inflight.WithBodyBudgetPerAddress(n, trustedProxies)` caps the
+  body one client address holds before its slot.** The shared
+  `WithBodyBudget` is spent before anyone is signed in, so one host with
+  many slow bodies could get every request with a body refused for
+  everyone. Now a request past its address's share (behind the trusted
+  proxies, IPv6 by its /64) gets 503 and Retry-After; `Middleware` panics
+  when the share cannot hold the largest body.
+
 ## v2.84.0 — 2026-12-07
 
 ### app/http
@@ -21,10 +33,8 @@
     bytes arrived for them, so the budget is the memory bodies take; a
     request that finds it spent is refused with 503.
   - Slow senders cannot hold slots, but the byte budget is shared before
-    anyone is signed in. `inflight.WithBodyBudgetPerAddress` caps what one
-    client address (behind trusted proxies, IPv6 by its /64) holds of it,
-    so one host cannot spend it for everyone; size the budget against
-    the rate limit (`docs/ai/http.md`).
+    anyone is signed in; size it against the rate limit
+    (`docs/ai/http.md`).
   - Only ordinary requests count (`stack.IsOrdinary`); `inflight.WithExempt`
     passes others, and a second `WithInFlightLimit` gives them a limit of
     their own.
