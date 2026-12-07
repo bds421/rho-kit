@@ -9,6 +9,10 @@ import (
 // ordinaryKey marks a request's context as an ordinary request's.
 type ordinaryKey struct{}
 
+// budgetKey holds an ordinary request's body under its deadline, for
+// RestartBodyDeadline, which finds it whatever wraps the body since.
+type budgetKey struct{}
+
 // IsOrdinary reports whether [Default] runs r as an ordinary request:
 // under the buffering timeout, neither a WebSocket upgrade on
 // [WithWebSocketPaths], a read under [WithStaticPaths] nor a
@@ -65,6 +69,7 @@ func (cfg *Config) ordinary(next http.Handler) http.Handler {
 			idle: idle, minRate: minRate, end: time.Now().Add(bodyEnd(r, request)), set: rc.SetReadDeadline, now: time.Now,
 		}}
 		r.Body = body
+		r = r.WithContext(context.WithValue(r.Context(), budgetKey{}, body))
 		// What net/http still reads after the handler (the drain of an
 		// unread body) waits at most idle, as after a streaming route; a
 		// handler the timeout left behind reads no more.
@@ -89,4 +94,21 @@ func bodyEnd(r *http.Request, request time.Duration) time.Duration {
 		return defaultBodyEnd
 	}
 	return request
+}
+
+// RestartBodyDeadline starts r's body deadline ([WithBodyDeadline]) over,
+// as if nothing had been read, and reports whether r has one: the bytes
+// read so far earn the rest of the body no time at the minimum rate.
+// Middleware that reads the first bytes of a body before it takes a
+// resource (an in-flight slot) calls it, so the rest must come at the
+// minimum rate while the request holds the resource. The deadline is
+// found through r's context, so a body wrapped since (a size limit) does
+// not hide it. Call it from the goroutine that reads the body.
+func RestartBodyDeadline(r *http.Request) bool {
+	body, ok := r.Context().Value(budgetKey{}).(*budgetBody)
+	if !ok {
+		return false
+	}
+	body.budget.moved, body.budget.spent = 0, 0
+	return true
 }

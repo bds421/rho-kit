@@ -229,19 +229,6 @@ func (b *budgetBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// RestartBodyDeadline starts the body deadline ([WithBodyDeadline]) of a
-// request body over, as if nothing had been read: the bytes read so far
-// earn the rest of the body no time at the minimum rate. Middleware that
-// reads the first bytes of a body before it takes a resource (an
-// in-flight slot) calls it with the body it read from, so the rest must
-// come at the minimum rate while the request holds the resource. A body
-// without a deadline is left alone.
-func RestartBodyDeadline(body io.Reader) {
-	if b, ok := body.(*budgetBody); ok {
-		b.budget.moved, b.budget.spent = 0, 0
-	}
-}
-
 // writeChunk is what one write deadline covers, so a large Write is not
 // held to Idle as a whole.
 const writeChunk = 32 << 10

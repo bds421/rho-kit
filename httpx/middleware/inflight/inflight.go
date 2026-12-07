@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/bds421/rho-kit/httpx/v2"
@@ -22,9 +23,14 @@ const defaultRetryAfter = time.Second
 const maxRetryAfter = 24 * time.Hour
 
 // DefaultPrefetch is how much of a body [Middleware] reads before it
-// takes a slot unless [WithPrefetch] says otherwise: the whole body of a
-// JSON call (the kit's 1 MiB body limit for JSON APIs).
-const DefaultPrefetch = 1 << 20
+// takes a slot unless [WithPrefetch] says otherwise: the whole body of
+// most JSON calls. Larger bodies are uploads, which belong on streaming
+// routes.
+const DefaultPrefetch = 64 << 10
+
+// DefaultPrefetchBudget is how many bytes all requests together may hold
+// before their slot unless [WithPrefetchBudget] says otherwise.
+const DefaultPrefetchBudget = 64 << 20
 
 // Option configures [Middleware].
 type Option func(*config)
@@ -32,6 +38,7 @@ type Option func(*config)
 type config struct {
 	retryAfter time.Duration
 	prefetch   int64
+	budget     int64
 	exempt     []func(*http.Request) bool
 	writeError func(w http.ResponseWriter, r *http.Request, status int, message string)
 }
@@ -74,11 +81,12 @@ func WithExempt(exempt func(*http.Request) bool) Option {
 // body an ordinary route takes, so a body is in before its request holds
 // a slot: a client that sends its body slowly then holds none. What it
 // reads is held in memory, growing as bytes arrive, never on what
-// Content-Length announces; the stack's body deadline
+// Content-Length announces, within the prefetch budget
+// ([WithPrefetchBudget]); the stack's body deadline
 // ([stack.WithBodyDeadline]) bounds how long a client may take. The rest
 // of a larger body is read while the request holds its slot, under that
-// deadline started over, so it must arrive at the minimum rate. Panics if
-// n is negative.
+// deadline started over, so it must arrive at the minimum rate; without a
+// body deadline such a request is refused. Panics if n is negative.
 func WithPrefetch(n int64) Option {
 	if n < 0 {
 		panic("middleware/inflight: WithPrefetch requires n >= 0")
@@ -86,12 +94,27 @@ func WithPrefetch(n int64) Option {
 	return func(c *config) { c.prefetch = n }
 }
 
+// WithPrefetchBudget bounds the bytes all requests together hold before
+// their slot (default [DefaultPrefetchBudget]); each holds its buffer
+// until its handler returns. A request that finds it spent is refused
+// with 503 and Retry-After. A client must send bytes to hold them, and
+// the body deadline bounds how long, so filling it takes many fast
+// clients. Panics if n is not positive.
+func WithPrefetchBudget(n int64) Option {
+	if n <= 0 {
+		panic("middleware/inflight: WithPrefetchBudget requires n > 0")
+	}
+	return func(c *config) { c.budget = n }
+}
+
 // Middleware runs each request while it holds a slot of slots and
 // refuses it with 503 and Retry-After when none frees within the
 // bulkhead's wait or before the request's deadline, or when as many as
 // the bulkhead's queue allows already wait. Before it waits, it reads the
 // body up to the prefetch ([WithPrefetch]), so a body that arrives slowly
-// holds no slot while it arrives. A request whose client went away while
+// holds no slot while it arrives; it refuses a request when the prefetch
+// budget is spent, or when more of its body follows and no body deadline
+// bounds it (fail closed). A request whose client went away while
 // it waited gets no answer. The slot is held until the handler returns, a
 // panic included. Panics if slots is nil, or if it lets callers wait
 // without a cap on how many ([bulkhead.WithMaxQueue]): under overload
@@ -103,7 +126,7 @@ func Middleware(slots *bulkhead.Bulkhead, opts ...Option) func(http.Handler) htt
 	if slots.MaxQueueWait() > 0 && slots.MaxQueue() == 0 {
 		panic("middleware/inflight: a bulkhead that waits needs WithMaxQueue")
 	}
-	cfg := config{retryAfter: defaultRetryAfter, prefetch: DefaultPrefetch, writeError: defaultWriteError}
+	cfg := config{retryAfter: defaultRetryAfter, prefetch: DefaultPrefetch, budget: DefaultPrefetchBudget, writeError: defaultWriteError}
 	for _, opt := range opts {
 		if opt == nil {
 			panic("middleware/inflight: Middleware option must not be nil")
@@ -125,6 +148,8 @@ type limiter struct {
 	config
 	slots      *bulkhead.Bulkhead
 	retryAfter string
+	// reserved is the prefetch budget the requests under way hold.
+	reserved atomic.Int64
 }
 
 func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
@@ -133,19 +158,38 @@ func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if l.prefetch > 0 && r.Body != nil && r.Body != http.NoBody {
-		prefetch(r, l.prefetch)
+		held, ok := l.read(r)
+		defer l.reserved.Add(-held) // the buffer lives until the handler is done
+		if !ok {
+			l.refuse(w, r)
+			return
+		}
 	}
 	release, err := l.slots.Acquire(r.Context())
 	if errors.Is(err, context.Canceled) {
 		return // the client is gone; nobody reads an answer
 	}
 	if err != nil {
-		w.Header().Set("Retry-After", l.retryAfter)
-		l.writeError(w, r, http.StatusServiceUnavailable, "server busy")
+		l.refuse(w, r)
 		return
 	}
 	defer release()
 	next.ServeHTTP(w, r)
+}
+
+func (l *limiter) refuse(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", l.retryAfter)
+	l.writeError(w, r, http.StatusServiceUnavailable, "server busy")
+}
+
+// reserve takes n bytes of the prefetch budget, or reports false when
+// the prefetches under way already hold it.
+func (l *limiter) reserve(n int64) bool {
+	if l.reserved.Add(n) > l.budget {
+		l.reserved.Add(-n)
+		return false
+	}
+	return true
 }
 
 func (l *limiter) isExempt(r *http.Request) bool {
@@ -162,17 +206,34 @@ func (l *limiter) isExempt(r *http.Request) bool {
 // announces.
 const initialPrefetch = 4 << 10
 
-// prefetch reads r's body up to n bytes and puts them back in front of
-// the rest. A read error (a deadline, a body over its limit) is kept for
-// the handler, which reads it after the bytes that came. If more may
-// follow, the body deadline starts over for the rest.
-func prefetch(r *http.Request, n int64) {
+// read reads r's body up to the prefetch and puts the bytes back in
+// front of the rest, reserving the buffer against the prefetch budget as
+// it grows. It returns the bytes it reserved and false when the budget
+// is spent, or when more of the body follows and no body deadline
+// ([stack.RestartBodyDeadline]) bounds how slowly it may come while the
+// request holds its slot: it fails closed. A read error (a deadline, a
+// body over its limit) is kept for the handler, which reads it after the
+// bytes that came.
+func (l *limiter) read(r *http.Request) (held int64, ok bool) {
 	body := r.Body
-	buf := make([]byte, 0, min(n, initialPrefetch))
+	size := min(l.prefetch, initialPrefetch)
+	if r.ContentLength >= 0 && r.ContentLength < size {
+		size = r.ContentLength + 1 // +1 to see EOF without growing
+	}
+	if !l.reserve(size) {
+		return 0, false
+	}
+	held = size
+	buf := make([]byte, 0, size)
 	var err error
-	for int64(len(buf)) < n && err == nil {
+	for int64(len(buf)) < l.prefetch && err == nil {
 		if len(buf) == cap(buf) {
-			grown := make([]byte, len(buf), min(2*int64(cap(buf)), n))
+			grow := min(2*int64(cap(buf)), l.prefetch) - int64(cap(buf))
+			if !l.reserve(grow) {
+				return held, false
+			}
+			held += grow
+			grown := make([]byte, len(buf), int64(cap(buf))+grow)
 			copy(grown, buf)
 			buf = grown
 		}
@@ -181,15 +242,24 @@ func prefetch(r *http.Request, n int64) {
 		buf = buf[:len(buf)+k]
 	}
 	rest := io.Reader(body)
+	if err == nil {
+		// The prefetch is full: one more byte tells a body that ends here
+		// from one that goes on.
+		var next [1]byte
+		if _, err = io.ReadFull(body, next[:]); err == nil {
+			rest = io.MultiReader(bytes.NewReader(next[:]), body)
+		}
+	}
 	switch {
 	case errors.Is(err, io.EOF):
 		rest = eof{}
 	case err != nil:
 		rest = &failed{err: err}
-	default:
-		stack.RestartBodyDeadline(body)
+	case !stack.RestartBodyDeadline(r):
+		return held, false
 	}
 	r.Body = &replay{Reader: io.MultiReader(bytes.NewReader(buf), rest), Closer: body}
+	return held, true
 }
 
 // replay reads the prefetched bytes, then the rest of the body.

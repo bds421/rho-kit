@@ -408,9 +408,11 @@ A slot bounds work, not a client's pace:
 
 - The limit runs at `app.PhaseInFlight`, after the rate limit: a client over its
   limit is refused before it waits for a slot.
-- It reads the body (up to `inflight.WithPrefetch`, 1 MiB by default; set it to
-  the largest ordinary body) before the request takes a slot, so a client that
-  sends its body slowly holds none. What it reads grows as bytes arrive.
+- It reads the body (up to `inflight.WithPrefetch`, 64 KiB by default) before
+  the request takes a slot, so a client that sends its body slowly holds none.
+  What it reads grows as bytes arrive; all requests together hold at most
+  `inflight.WithPrefetchBudget` (64 MiB) before their slot, the rest are
+  refused.
   `stack.WithBodyDeadline`, which the limit requires with a minimum rate,
   bounds how slowly a body may come: each read waits at most the idle time, all
   reads together idle + bytes/minRate. The rest of a body beyond the prefetch

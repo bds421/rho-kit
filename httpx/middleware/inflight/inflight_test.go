@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bds421/rho-kit/httpx/v2/middleware/inflight"
+	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
 	"github.com/bds421/rho-kit/resilience/v2/bulkhead"
 )
 
@@ -197,12 +199,15 @@ func TestMiddleware_PrefetchHandsTheWholeBodyOn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string
-			h := inflight.Middleware(bulkhead.New("api", 1), inflight.WithPrefetch(tc.prefetch))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			// The stack gives the body the deadline a body beyond the
+			// prefetch needs.
+			h := stack.Default(inflight.Middleware(bulkhead.New("api", 1), inflight.WithPrefetch(tc.prefetch))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
 				require.NoError(t, r.Body.Close())
 				got = string(b)
-			}))
+				w.WriteHeader(http.StatusNoContent)
+			})), slog.New(slog.DiscardHandler), stack.WithoutMetrics(), stack.WithBodyDeadline(time.Second, 1))
 			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body)))
 			assert.Equal(t, tc.body, got)
 		})
@@ -237,4 +242,3 @@ func TestMiddleware_ExemptRequestsTakeNoSlot(t *testing.T) {
 		assert.Equal(t, want, rec.Code, path)
 	}
 }
-

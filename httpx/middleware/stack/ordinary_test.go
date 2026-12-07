@@ -168,19 +168,28 @@ func TestBodyBudgetHasAFiniteEnd(t *testing.T) {
 	}
 }
 
-// Bytes read before a restart earn the rest no time at the minimum rate.
-func TestRestartBodyDeadlineForgetsWhatWasRead(t *testing.T) {
-	body := &budgetBody{ReadCloser: io.NopCloser(strings.NewReader("abcdef")), budget: &transferBudget{
-		idle: time.Second, minRate: 1, end: time.Now().Add(time.Hour), set: func(time.Time) error { return nil }, now: time.Now,
-	}}
-	if _, err := io.ReadFull(body, make([]byte, 3)); err != nil {
-		t.Fatal(err)
+// Bytes read before a restart earn the rest no time at the minimum rate,
+// and the restart finds the deadline though the body was wrapped since.
+func TestRestartBodyDeadlineThroughAWrappedBody(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var restarted bool
+	var moved int64
+	h := Default(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // a wrapper in between
+		if _, err := io.ReadFull(r.Body, make([]byte, 3)); err != nil {
+			t.Error(err)
+		}
+		restarted = RestartBodyDeadline(r)
+		moved = r.Context().Value(budgetKey{}).(*budgetBody).budget.moved
+		w.WriteHeader(http.StatusNoContent)
+	}), logger, WithoutMetrics(), WithBodyDeadline(time.Second, 1))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/orders", strings.NewReader("abcdef")))
+	if !restarted || moved != 0 {
+		t.Errorf("restarted %v, moved %d after the restart", restarted, moved)
 	}
-	RestartBodyDeadline(body)
-	if body.budget.moved != 0 || body.budget.spent != 0 {
-		t.Errorf("moved %d, spent %v after the restart", body.budget.moved, body.budget.spent)
+	if RestartBodyDeadline(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))) {
+		t.Error("a request without a body deadline reports one")
 	}
-	RestartBodyDeadline(strings.NewReader("no budget")) // left alone
 }
 
 // A handler the timeout left behind cannot read on, so it cannot set the

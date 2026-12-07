@@ -13,11 +13,15 @@
     limit and the signed-request check, so a client over its limit is
     refused before it waits for a slot.
   - It reads the body before the request takes a slot
-    (`inflight.WithPrefetch`, 1 MiB by default), so a client that sends
+    (`inflight.WithPrefetch`, 64 KiB by default), so a client that sends
     its body slowly holds none. The buffer grows as bytes arrive, never
-    on the announced Content-Length. The rest of a larger body is read
-    while the request holds its slot, under the body deadline started
-    over (`stack.RestartBodyDeadline`).
+    on the announced Content-Length, and all requests together hold at
+    most `inflight.WithPrefetchBudget` (64 MiB) before their slot; past it
+    a request is refused with 503. The rest of a larger body is read while
+    the request holds its slot, under the body deadline started over
+    (`stack.RestartBodyDeadline`, found through the request's context
+    whatever wraps the body); without a body deadline such a request is
+    refused.
   - Only ordinary requests count (`stack.IsOrdinary`); `inflight.WithExempt`
     passes others, and a second `WithInFlightLimit` gives them a limit of
     their own.
