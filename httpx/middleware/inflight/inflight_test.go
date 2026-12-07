@@ -138,6 +138,9 @@ func TestMiddleware_PanicsOnMisconfiguration(t *testing.T) {
 	assert.Panics(t, func() { inflight.WithMaxBody(0) })
 	assert.Panics(t, func() { inflight.WithBodyBudget(0) })
 	assert.Panics(t, func() { inflight.WithBodyBudgetPerAddress(0, nil) })
+	assert.Panics(t, func() {
+		inflight.Middleware(bulkhead.New("api", 1), inflight.WithBodyBudgetPerAddress(4<<10, nil), inflight.WithMaxBody(4<<10+1))
+	})
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1), nil) })
 }
 
@@ -275,7 +278,7 @@ func TestMiddleware_BodyBudgetPerAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const chunk = 4 << 10
 		proxy := clientip.ParseTrustedProxies([]string{"10.0.0.0/8"})
-		h := stacked(inflight.Middleware(bulkhead.New("api", 64), inflight.WithBodyBudget(64*chunk),
+		h := stacked(inflight.Middleware(bulkhead.New("api", 64), inflight.WithBodyBudget(3*chunk), inflight.WithMaxBody(chunk),
 			inflight.WithBodyBudgetPerAddress(2*chunk, proxy))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			w.WriteHeader(http.StatusNoContent)
@@ -300,6 +303,7 @@ func TestMiddleware_BodyBudgetPerAddress(t *testing.T) {
 		synctest.Wait()
 
 		assert.Equal(t, http.StatusServiceUnavailable, from("2001:db8::2", strings.NewReader("y")), "the same /64 has spent its share")
+		// The refusal took nothing of the shared budget: its last chunk is still free.
 		assert.Equal(t, http.StatusNoContent, from("2001:db8:0:1::1", strings.NewReader("y")), "another /64 is served")
 		assert.Equal(t, http.StatusNoContent, from("198.51.100.7", strings.NewReader("y")), "another address is served")
 

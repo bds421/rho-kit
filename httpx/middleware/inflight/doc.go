@@ -11,8 +11,9 @@
 // (WithMaxQueue).
 //
 // A slot should bound work, not a client's pace. Middleware reads the
-// whole body before it takes a slot ([WithMaxBody], [WithBodyBudget]), so
-// a client that sends its body slowly holds none; the stack's body deadline
+// whole body before it takes a slot ([WithMaxBody], [WithBodyBudget],
+// [WithBodyBudgetPerAddress]), so a client that sends its body slowly
+// holds none and one client address cannot spend the memory for all; the stack's body deadline
 // (stack.WithBodyDeadline) bounds how slowly it may send. Mount the
 // middleware after the rate limit, so a client over its limit is refused
 // before it waits for a slot: app/http.WithInFlightLimit puts it there.

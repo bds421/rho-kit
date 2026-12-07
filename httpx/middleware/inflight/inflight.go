@@ -101,7 +101,8 @@ func WithMaxBody(n int64) Option {
 // the memory the bodies take. A request holds its chunks until its handler
 // returns; one that finds the budget spent is refused with 503 and
 // Retry-After. The budget is shared before anyone is signed in, so
-// clients that hold large bodies open can spend it; size it to at least
+// clients that hold large bodies open can spend it ([WithBodyBudgetPerAddress]
+// caps one address's share); size it to at least
 // the rate limit's allowance per second times the maximum body times how
 // long a body is held (docs/ai/http.md). Panics if n is not positive.
 func WithBodyBudget(n int64) Option {
@@ -116,8 +117,13 @@ func WithBodyBudget(n int64) Option {
 // [WithBodyBudget] for everyone: a request past its address's share is
 // refused with 503 and Retry-After. The address is the one
 // [clientip.ClientIPWithTrustedProxies] finds behind trusted, an IPv6
-// address counted by its /64 ([clientip.Key]). It is counted in the same
-// 4 KiB chunks as the budget. Panics if n is not positive.
+// address counted by its /64 ([clientip.Key]); pass the proxies the rate
+// limit trusts, as behind a proxy that is not trusted every client is the
+// proxy, and an address that does not parse counts as one shared address.
+// It is counted in the same 4 KiB chunks as the budget, so n must hold the
+// largest body ([WithMaxBody]) rounded up to them: [Middleware] panics
+// otherwise, as a larger body could never be taken. Panics if n is not
+// positive.
 func WithBodyBudgetPerAddress(n int64, trusted []*net.IPNet) Option {
 	if n <= 0 {
 		panic("middleware/inflight: WithBodyBudgetPerAddress requires n > 0")
@@ -152,6 +158,9 @@ func Middleware(slots *bulkhead.Bulkhead, opts ...Option) func(http.Handler) htt
 			panic("middleware/inflight: Middleware option must not be nil")
 		}
 		opt(&cfg)
+	}
+	if cfg.perAddress > 0 && cfg.perAddress < (cfg.maxBody+readChunk-1)/readChunk*readChunk {
+		panic("middleware/inflight: WithBodyBudgetPerAddress must hold the largest body (WithMaxBody) in 4 KiB chunks")
 	}
 	l := &limiter{
 		config:     cfg,
@@ -288,20 +297,24 @@ func (l *limiter) address(r *http.Request) string {
 // reserve takes n bytes of the body budget and of address's share, or
 // reports false when the requests under way already hold either.
 func (l *limiter) reserve(address string, n int64) bool {
+	if l.perAddress == 0 {
+		return l.reserveShared(n)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byAddress[address]+n > l.perAddress || !l.reserveShared(n) {
+		return false // the address's share first: a refused one never touches the rest
+	}
+	l.byAddress[address] += n
+	return true
+}
+
+// reserveShared takes n bytes of the budget all requests share.
+func (l *limiter) reserveShared(n int64) bool {
 	if l.reserved.Add(n) > l.budget {
 		l.reserved.Add(-n)
 		return false
 	}
-	if l.perAddress == 0 {
-		return true
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.byAddress[address]+n > l.perAddress {
-		l.reserved.Add(-n)
-		return false
-	}
-	l.byAddress[address] += n
 	return true
 }
 

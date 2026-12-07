@@ -281,7 +281,8 @@ func WithDrainTimeout(d time.Duration) Option {
 // client that sends its body slowly holds no slot and a request never
 // reads its body while it holds one. [stack.WithBodyDeadline] bounds how
 // slowly a body may come. An anonymous request's body is read before
-// authentication refuses it; the rate limit in front bounds how many.
+// authentication refuses it; the rate limit in front bounds how many, and
+// [inflight.WithBodyBudgetPerAddress] how much one address holds.
 // WebSocket upgrades, static reads and streaming routes take no slot;
 // exempt other long requests with [inflight.WithExempt], or give them a
 // limit of their own with a second WithInFlightLimit whose requests the
