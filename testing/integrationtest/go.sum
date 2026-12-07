@@ -8,6 +8,10 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
+github.com/bds421/rho-kit/app/postgres/v2 v2.81.0 h1:vGMbbhQPgm1aQQrlKVLj9Cdz95mqYpwFeCfTunQvXb8=
+github.com/bds421/rho-kit/app/postgres/v2 v2.81.0/go.mod h1:wI3gihoP4COjQ8+yE125H98fM1/+8nB+i96kJJncj2s=
+github.com/bds421/rho-kit/app/v2 v2.81.0 h1:72rz321XNYvMhXQZTJyeo7qehwAqwfotrvVNuLZrxTc=
+github.com/bds421/rho-kit/app/v2 v2.81.0/go.mod h1:TRMZdNQpB42CGaxWzJmP4Mru7QK8fs2hxo7FfdrtoqI=
 github.com/bds421/rho-kit/core/v2 v2.81.0 h1:cfS2loAp4GZHaD8Jx5e7AFPSvkPWNDOIvHGwhJh+Q0E=
 github.com/bds421/rho-kit/core/v2 v2.81.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
 github.com/bds421/rho-kit/crypto/v2 v2.81.0 h1:Sx6Z/VhvZDN1kEwi+h5s4V3rLvZYd19Zs459IcXHtwU=

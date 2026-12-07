@@ -75,7 +75,14 @@ func TestNamed_Panics(t *testing.T) {
 	assert.Panics(t, func() { _ = Named("relay", lazyConfig(), nil) })
 	assert.Panics(t, func() { _ = Named("relay", lazyConfig(), WithMigrations(fstest.MapFS{})) })
 	assert.Panics(t, func() { _ = Named("relay", lazyConfig(), WithMigrationsAllowAhead()) })
+	assert.Panics(t, func() { _ = Named("relay", lazyConfig(), WithInstance("primary")) }, "the main pool's metrics instance")
+	assert.Panics(t, func() { _ = Named("primary", lazyConfig()) }, "the main pool's metrics instance by name")
+	assert.Panics(t, func() { _ = Module(lazyConfig(), AlternateOf()) })
 }
+
+// runTimeout bounds each wait on the service in a test; it only fails a
+// test that would otherwise hang.
+const runTimeout = 10 * time.Second
 
 // freePort returns a loopback port nothing listens on.
 func freePort(t *testing.T) int {
@@ -128,16 +135,30 @@ func TestNamed_ClosesAfterBackgroundTasks(t *testing.T) {
 	go func() { errCh <- b.RunContext(ctx) }()
 	select {
 	case <-started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(runTimeout):
 		t.Fatal("the background task did not start")
 	}
 	cancel()
 	select {
 	case err := <-errCh:
 		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(runTimeout):
 		t.Fatal("RunContext did not return after cancellation")
 	}
 	assert.True(t, <-openInTask, "the pool is open while the background task ends")
 	assert.True(t, closedPool(published.Load()), "the pool closes after the service stopped")
+}
+
+// TestAlternateOf_NeedsTheMainModuleFirst: an alternate pool refuses to
+// start without an initialised main pool to compare against.
+func TestAlternateOf_NeedsTheMainModuleFirst(t *testing.T) {
+	relay := Named("relay", lazyConfig(), AlternateOf(), WithRegisterer(prometheus.NewRegistry()))
+	mc, err := app.TestModuleContext(relay)
+	require.NoError(t, err)
+	require.ErrorContains(t, relay.Init(t.Context(), mc), "main postgres Module registered before it")
+
+	main := Module(lazyConfig(), WithRegisterer(prometheus.NewRegistry()))
+	mc, err = app.TestModuleContext(main, relay)
+	require.NoError(t, err)
+	require.ErrorContains(t, relay.Init(t.Context(), mc), "main postgres Module registered before it", "registered but not initialised")
 }

@@ -344,32 +344,43 @@ with spare connections always has; transactions put into the context with
 ### A pool for background work
 
 Background work (an outbox relay, a job worker) can keep connections the
-requests cannot take, without building its stores a second time. Open a
-second pool with `postgres.Named("relay", cfg)` and run the work with a
-context that names it:
+requests cannot take. Open a second pool with `postgres.Named`, build the
+work's own stores on it, and, for the services it calls that are built on
+the main pool, send their queries to it with `pgxbackend.WithPool`:
 
 ```go
 app.New("svc", version, cfg.BaseConfig).
     With(postgres.Module(cfg.Postgres, postgres.WithMigrations(migrationsFS))).
-    With(postgres.Named("relay", cfg.RelayPostgres)).
+    With(postgres.Named("relay", cfg.RelayPostgres, postgres.AlternateOf())).
     Router(func(infra app.Infrastructure) http.Handler {
-        relayPool := postgres.NamedPool(infra, "relay")
+        main, relayPool := postgres.Pool(infra), postgres.NamedPool(infra, "relay")
+        relay := outbox.NewRelay(outboxpg.New(relayPool.Pool()), publisher, logger)
         infra.Background("relay", func(ctx context.Context) error {
-            return relay.Start(pgxbackend.WithPool(ctx, relayPool))
+            return relay.Start(pgxbackend.WithPool(ctx, main, relayPool))
         })
         // ...
     })
 ```
 
-`pgxbackend.WithPool(ctx, p)` makes `Querier`, `InTx` and `Notify` of every
-pool use `p` when ctx carries no transaction, so stores and services built
-on the main pool run on the relay pool under that ctx. A transaction in ctx
-always wins: it never moves to another pool, and nothing nested in it takes
-a second connection (`RefuseNestedAcquire` checks each pool). A named pool
-is the module `postgres-<name>`, published under
-`postgres.NamedResourceKey(name)`, with the health check `postgres-<name>`
-and the metrics instance `<name>`; it takes no migrations and, like every
-module, closes after the background tasks.
+- `WithPool(ctx, from, to)` moves the queries of `from` that go through
+  `Pool.Querier`, `Pool.InTx` and `Pool.Notify` to `to` when ctx carries no
+  transaction; other pools are untouched. Stores that hold a
+  `*pgxpool.Pool` (the outbox store and inbox, the audit log's
+  `AppendChained`, River, the `pgstore` packages) are not redirected:
+  build those on the named pool, as the relay's store above.
+- A transaction in ctx always wins: it never moves to another pool, and
+  nothing nested in it takes a second connection (`RefuseNestedAcquire`
+  checks each pool).
+- `to` runs `from`'s queries with its own rights. `postgres.AlternateOf()`
+  makes the named pool check at startup that it reaches the main pool's
+  `current_database()` as its `current_user`, and refuse to start
+  otherwise. Use the ctx for background work only; it must never reach
+  request handling.
+- A named pool is the module `postgres-<name>`, published under
+  `postgres.NamedResourceKey(name)`, with the health check
+  `postgres-<name>` and the metrics instance `<name>` (never `primary`);
+  it takes no migrations and, like every module, closes after the
+  background tasks.
 
 ## LISTEN/NOTIFY
 

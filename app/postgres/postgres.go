@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -47,6 +48,7 @@ type moduleConfig struct {
 	allowAhead bool
 	registerer prometheus.Registerer
 	instance   string
+	alternate  bool
 }
 
 // migrationSet is one goose migration tree tracked in its own version table.
@@ -158,6 +160,17 @@ func WithInstance(name string) Option {
 	}
 }
 
+// AlternateOf declares a [Named] pool an alternate of the main [Module]'s
+// pool: the same database as the same role, so pgxbackend.WithPool may send
+// the main pool's queries to it. At startup the named pool checks that it
+// reaches the main pool's current_database() and current_user and refuses
+// to start otherwise; register [Module] before it. [Module] panics on it.
+func AlternateOf() Option {
+	return func(c *moduleConfig) {
+		c.alternate = true
+	}
+}
+
 // Module returns an [app.Module] that opens and supervises a pgx-native
 // Postgres pool. Pass to [app.Builder.With].
 //
@@ -169,7 +182,7 @@ func Module(cfg pgxbackend.Config, opts ...Option) app.Module {
 	}
 	mc := moduleConfig{
 		cfg:      cfg,
-		instance: "primary",
+		instance: primaryInstance,
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -177,9 +190,15 @@ func Module(cfg pgxbackend.Config, opts ...Option) app.Module {
 		}
 		opt(&mc)
 	}
+	if mc.alternate {
+		panic("postgres: AlternateOf applies to Named, not Module")
+	}
 	mc.validateMigrationSets()
 	return &pgxModule{cfg: mc, name: ModuleName, key: ResourceKey, check: "postgres"}
 }
+
+// primaryInstance is the main pool's metrics instance.
+const primaryInstance = "primary"
 
 // namePattern is what a named pool's name may look like: it becomes part of
 // the module name, the resource key, the health check and the metrics
@@ -193,12 +212,19 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // reports the health check "postgres-<name>" and labels its metrics with
 // instance name unless [WithInstance] says otherwise. Like every module it
 // stops after the background tasks, so work that uses the pool finishes
-// first. Hand the pool to that work with pgxbackend.WithPool, so stores
-// built on the main pool run on it.
+// first.
 //
-// Migrations belong to the main pool's [Module]; Named panics on a
-// migration option, on a name that is not lowercase letters, digits and
-// dashes starting with a letter, and on an empty DSN.
+// Build the background work's own stores on the named pool. To run
+// services built on the main pool on it as well, declare it [AlternateOf]
+// the main pool and give the work a ctx from
+// pgxbackend.WithPool(ctx, main, named): the named pool then refuses to
+// start unless it reaches the same database as the same role as the main
+// pool.
+//
+// Migrations belong to the main pool's [Module]. Named panics on a
+// migration option, on the metrics instance "primary", on a name that is
+// not lowercase letters, digits and dashes starting with a letter, and on
+// an empty DSN.
 func Named(name string, cfg pgxbackend.Config, opts ...Option) app.Module {
 	if !namePattern.MatchString(name) {
 		panic(fmt.Sprintf("postgres: Named requires a name of lowercase letters, digits and dashes, got %q", name))
@@ -215,6 +241,9 @@ func Named(name string, cfg pgxbackend.Config, opts ...Option) app.Module {
 	}
 	if len(mc.migrations) > 0 || mc.allowAhead {
 		panic("postgres: Named takes no migrations; register them on Module")
+	}
+	if mc.instance == primaryInstance {
+		panic("postgres: Named needs a metrics instance other than the main pool's \"" + primaryInstance + "\"")
 	}
 	return &pgxModule{cfg: mc, name: ModuleName + "-" + name, key: NamedResourceKey(name), check: "postgres-" + name}
 }
@@ -270,6 +299,12 @@ func (m *pgxModule) Init(ctx context.Context, mc app.ModuleContext) error {
 	if err != nil {
 		return fmt.Errorf("postgres module: %w", err)
 	}
+	if m.cfg.alternate {
+		if err := checkAlternate(ctx, mc, pool); err != nil {
+			_ = pool.Close()
+			return fmt.Errorf("postgres module %s: %w", m.name, err)
+		}
+	}
 	m.pool = pool
 	m.sqlDB = stdlib.OpenDBFromPool(pool.Pool())
 	mc.Logger.Info("postgres pool configured", "module", m.name)
@@ -300,6 +335,38 @@ func (m *pgxModule) Init(ctx context.Context, mc app.ModuleContext) error {
 		}
 	}
 	return nil
+}
+
+// checkAlternate refuses a pool that does not reach the main pool's
+// database as its role: pgxbackend.WithPool would run the main pool's
+// queries elsewhere, or with other rights.
+func checkAlternate(ctx context.Context, mc app.ModuleContext, pool *pgxbackend.Pool) error {
+	main, _ := mc.LookupModule(ModuleName).(*pgxModule)
+	if main == nil || main.pool == nil {
+		return errors.New("AlternateOf needs the main postgres Module registered before it")
+	}
+	want, err := whoAmI(ctx, main.pool)
+	if err != nil {
+		return fmt.Errorf("main pool: %w", err)
+	}
+	got, err := whoAmI(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return errors.New("AlternateOf: the pool reaches another database or role than the main pool")
+	}
+	return nil
+}
+
+// whoAmI is the database and role a pool's connections reach.
+func whoAmI(ctx context.Context, pool *pgxbackend.Pool) ([2]string, error) {
+	var who [2]string
+	err := pool.Pool().QueryRow(ctx, "SELECT current_database(), current_user").Scan(&who[0], &who[1])
+	if err != nil {
+		return who, redact.WrapError("check database and role", err)
+	}
+	return who, nil
 }
 
 func (m *pgxModule) runMigrations(ctx context.Context) error {

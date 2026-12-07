@@ -40,7 +40,7 @@ func acquires(requests, relay *kitpgx.Pool) (int64, int64) {
 // queries and begins its transactions on the pool ctx names.
 func TestWithPool_TakesAnotherPoolsStore(t *testing.T) {
 	requests, relay := twoPools(t)
-	ctx := kitpgx.WithPool(t.Context(), relay)
+	ctx := kitpgx.WithPool(t.Context(), requests, relay)
 	reqBefore, relayBefore := acquires(requests, relay)
 
 	require.NoError(t, insertItem(ctx, requests, "queried"))
@@ -64,7 +64,7 @@ func TestWithPool_TransactionInContextWins(t *testing.T) {
 	_, relayBefore := acquires(requests, relay)
 
 	err := requests.InTx(ctx, func(ctx context.Context) error {
-		named := kitpgx.WithPool(ctx, relay)
+		named := kitpgx.WithPool(ctx, requests, relay)
 		require.NoError(t, insertItem(named, requests, "store"))
 		require.NoError(t, relay.InTx(named, func(ctx context.Context) error {
 			return insertItem(ctx, relay, "nested")
@@ -84,7 +84,7 @@ func TestWithPool_TransactionInContextWins(t *testing.T) {
 // the relay pool taken inside it is refused.
 func TestWithPool_NestedInTxStaysOnOneConnection(t *testing.T) {
 	requests, relay := twoPools(t)
-	ctx := kitpgx.WithPool(t.Context(), relay)
+	ctx := kitpgx.WithPool(t.Context(), requests, relay)
 	backend := func(ctx context.Context) int32 {
 		var pid int32
 		require.NoError(t, requests.Querier(ctx).QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))

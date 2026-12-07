@@ -489,8 +489,10 @@ func releaseListenConn(ctx context.Context, conn *pgxpool.Conn) {
 // Notify sends a NOTIFY on channel with the given payload. Inside
 // [Pool.InTx] it runs in ctx's transaction, and PostgreSQL delivers it
 // when that transaction commits (not at all on a rollback); otherwise it
-// takes one connection from the pool for the round trip.
+// takes one connection for the round trip from the pool ctx sends p's
+// queries to ([WithPool]), or else from p.
 func (p *Pool) Notify(ctx context.Context, channel, payload string) error {
+	p = p.on(ctx)
 	if p == nil || p.pool == nil {
 		return errors.New("pgx: pool is closed")
 	}

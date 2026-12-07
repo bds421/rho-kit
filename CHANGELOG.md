@@ -4,15 +4,22 @@
 
 ### infra/sqldb/pgx
 
-- **feat: `WithPool(ctx, p)` names the pool a ctx's queries run on.**
-  `Pool.Querier`, `Pool.InTx` and `Pool.Notify` of every pool use `p` when
-  ctx carries no transaction, so background work keeps its own connections
-  through stores and services built on the requests' pool. A transaction
-  in ctx always wins: it never moves to another pool and nothing nested
-  takes a second connection; `RefuseNestedAcquire` checks each pool, and
-  `AfterEnd` and `BeforeCommit` run as before on whichever pool runs the
-  transaction. `Querier` on a nil or uninitialised pool now returns a
-  querier whose calls fail instead of panicking.
+- **feat: `WithPool(ctx, from, to)` moves one pool's queries to another
+  for background work.** On that ctx, `Pool.Querier`, `Pool.InTx` and
+  `Pool.Notify` of `from` use `to` when ctx carries no transaction; other
+  pools are untouched. Background work keeps its own connections through
+  the services built on the requests' pool. Stores that hold a
+  `*pgxpool.Pool` (the outbox store and inbox, the audit log's
+  `AppendChained`, River, the `pgstore` packages) are not redirected:
+  build them on the background pool. A transaction in ctx always wins: it
+  never moves to another pool and nothing nested takes a second
+  connection; `RefuseNestedAcquire` checks each pool, and `AfterEnd` and
+  `BeforeCommit` run as before on whichever pool runs the transaction.
+  `to` runs `from`'s queries with its own rights, so it must reach the
+  same database as the same role (`postgres.AlternateOf` checks that), and
+  the ctx must never reach request handling. `Querier` on a nil or
+  uninitialised pool now returns a querier whose calls fail instead of
+  panicking.
 
 ### app/postgres
 
@@ -20,9 +27,11 @@
   the module `postgres-<name>`, publishes its pool under
   `NamedResourceKey(name)` (read it with `NamedPool(infra, name)`), reports
   the health check `postgres-<name>` and labels its metrics with the
-  instance `<name>`. It takes no migrations and closes after the
-  background tasks that use it. Hand it to that work with
-  `pgxbackend.WithPool`.
+  instance `<name>`, never the main pool's `primary`. It takes no
+  migrations and closes after the background tasks that use it. With
+  `AlternateOf()` it checks at startup that it reaches the main pool's
+  `current_database()` as its `current_user` and refuses to start
+  otherwise, which `pgxbackend.WithPool(ctx, main, named)` requires.
 
 ## v2.81.0 — 2026-12-06
 

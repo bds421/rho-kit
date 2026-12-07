@@ -28,8 +28,9 @@
 // a newer release migrated.
 //
 // [Named] opens a second pool, for example for background work, published
-// under [NamedResourceKey]; pgxbackend.WithPool makes stores built on the
-// main pool run on it.
+// under [NamedResourceKey]. Build the work's own stores on it; with
+// [AlternateOf], pgxbackend.WithPool also sends the queries of services
+// built on the main pool to it.
 //
 // Failure semantics: Module panics if cfg.DSN is empty; the pgx package's
 // Connect rejects non-loopback DSNs that disable TLS so misconfigured

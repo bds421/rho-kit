@@ -292,36 +292,55 @@ func TxFromContext(ctx context.Context) (pgx.Tx, bool) {
 	return s.tx, true
 }
 
-// poolCtxKey carries the pool [WithPool] names.
+// poolCtxKey carries the redirects [WithPool] sets.
 type poolCtxKey struct{}
 
-// WithPool returns a child ctx whose queries and transactions run on p:
-// [Pool.Querier], [Pool.InTx] and [Pool.Notify] of every pool use p when
-// ctx carries no transaction. Background work uses it to keep its own
-// connections, apart from the requests' pool, through stores and services
-// built on that pool. A transaction in ctx always wins, so a transaction
-// never moves to another pool and nothing nested in it takes a second
-// connection; [Config.RefuseNestedAcquire] still checks each pool. Returns
-// ctx unchanged when p is nil.
-func WithPool(ctx context.Context, p *Pool) context.Context {
-	if p == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, poolCtxKey{}, p)
+// poolRedirect sends the queries of from to to; parent is the redirect set
+// before it on the same ctx.
+type poolRedirect struct {
+	from, to *Pool
+	parent   *poolRedirect
 }
 
-// on returns the pool ctx names with [WithPool], or p.
+// WithPool returns a child ctx on which the queries and transactions of
+// from run on to: [Pool.Querier], [Pool.InTx] and [Pool.Notify] of from use
+// to when ctx carries no transaction. Other pools are untouched. Background
+// work uses it to keep its own connections, apart from the requests' pool,
+// through the services and stores that query through from with those three
+// methods; code that holds from's *pgxpool.Pool ([Pool.Pool]) is not
+// redirected. A transaction in ctx always wins, so a transaction never
+// moves to another pool and nothing nested in it takes a second
+// connection; [Config.RefuseNestedAcquire] still checks each pool.
+//
+// to must reach the same database as the same role as from (app/postgres
+// Named with AlternateOf checks that at startup): every query through from
+// runs on to with to's rights. Use the ctx for background work only and
+// never let it reach request handling. Returns ctx unchanged when from or
+// to is nil or they are the same pool.
+func WithPool(ctx context.Context, from, to *Pool) context.Context {
+	if from == nil || to == nil || from == to {
+		return ctx
+	}
+	parent, _ := ctx.Value(poolCtxKey{}).(*poolRedirect)
+	return context.WithValue(ctx, poolCtxKey{}, &poolRedirect{from: from, to: to, parent: parent})
+}
+
+// on returns the pool ctx sends p's queries to ([WithPool]), or p.
 func (p *Pool) on(ctx context.Context) *Pool {
-	if ctx != nil {
-		if named, ok := ctx.Value(poolCtxKey{}).(*Pool); ok {
-			return named
+	if ctx == nil || p == nil {
+		return p
+	}
+	r, _ := ctx.Value(poolCtxKey{}).(*poolRedirect)
+	for ; r != nil; r = r.parent {
+		if r.from == p {
+			return r.to
 		}
 	}
 	return p
 }
 
 // Querier returns the transaction ctx carries or, when it carries none, the
-// pool ctx names ([WithPool]) or else p. Repositories call it per operation, for example
+// pool ctx sends p's queries to ([WithPool]) or else p. Repositories call it per operation, for example
 // gen.New(pool.Querier(ctx)), so the same code runs inside and outside
 // [Pool.InTx] and never takes a second connection inside a transaction.
 // When ctx's transaction or savepoint has ended, every call on the result
@@ -341,10 +360,11 @@ func (p *Pool) Querier(ctx context.Context) Querier {
 }
 
 // InTx runs fn inside a transaction carried by the ctx passed to fn. The
-// outermost transaction begins on the pool ctx names ([WithPool]), or else
-// on p. It commits when fn returns nil and rolls back when fn returns an
-// error or panics; a panic is re-raised after the rollback. Begin and
-// commit errors are redacted; fn's error is returned unchanged.
+// outermost transaction begins on the pool ctx sends p's queries to
+// ([WithPool]), or else on p. It commits when fn returns nil and rolls
+// back when fn returns an error or panics; a panic is re-raised after the
+// rollback. Begin and commit errors are redacted; fn's error is returned
+// unchanged.
 //
 // When ctx already carries a transaction, InTx runs fn in a savepoint of
 // it, on the same connection: a service called inside another's
