@@ -13,20 +13,26 @@
   within their allowance held every slot, and everyone else got 503. Only
   ordinary requests count (`stack.IsOrdinary`); a second
   `WithInFlightLimit` gives other requests a limit of their own. The
-  Builder panics when the wait is not shorter than the stack's timeout or
-  the default stack is off.
+  Builder panics when the wait is not shorter than the stack's timeout,
+  the default stack is off or no `stack.WithBodyDeadline` bounds the
+  bodies the limit reads before a slot.
 
 ### httpx
 
 - **feat: the in-flight limit reads the first bytes of a body before it
   takes a slot** (`inflight.WithPrefetch`, 64 KiB by default), so a client
-  that trickles its body holds no slot. `inflight.WithExempt` passes
-  requests without one.
+  that trickles its body holds no slot. The buffer grows as bytes arrive,
+  never on the announced Content-Length, and at most as many requests as
+  there are slots read at once (`inflight.WithMaxPrefetching`); a body
+  beyond them is refused with 503. `inflight.WithExempt` passes requests
+  without a slot.
 - **feat: `stack.WithBodyDeadline(idle, minRate)` bounds how the body of an
   ordinary request arrives**, as a streaming route's `Idle` and `MinRate`
   do: each read waits at most `idle`, all together `idle + bytes/minRate`.
-  The deadline is armed only while a read waits. Without it a body is
-  bounded only by the server's `ReadTimeout`.
+  The deadline is armed only while a read waits; all reads end by the
+  request's timeout or the server's `ReadTimeout`, whichever comes first
+  (30 s without either), and what net/http reads after the handler waits
+  at most `idle`.
 - **feat: `stack.IsOrdinary(r)`** tells middleware inside the stack whether
   a request runs under the buffering timeout (not a WebSocket upgrade,
   static read or streaming route), and `stack.Resolve(opts...)` returns

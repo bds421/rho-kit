@@ -31,8 +31,11 @@ type Option func(*config)
 type config struct {
 	retryAfter time.Duration
 	prefetch   int64
-	exempt     []func(*http.Request) bool
-	writeError func(w http.ResponseWriter, r *http.Request, status int, message string)
+	// prefetching bounds the prefetches at once (WithMaxPrefetching); 0
+	// is the bulkhead's capacity.
+	prefetching int
+	exempt      []func(*http.Request) bool
+	writeError  func(w http.ResponseWriter, r *http.Request, status int, message string)
 }
 
 // WithRetryAfter sets the Retry-After of a refused request, rounded up
@@ -72,12 +75,25 @@ func WithExempt(exempt func(*http.Request) bool) Option {
 // takes a slot (default [DefaultPrefetch]); 0 reads none. A client that
 // trickles its body then waits for it without holding a slot; bound how
 // long with the stack's body deadline. The bytes read are held in memory
-// until the handler reads them. Panics if n is negative.
+// until the handler reads them; WithMaxPrefetching bounds how many requests
+// hold them at once. Panics if n is negative.
 func WithPrefetch(n int64) Option {
 	if n < 0 {
 		panic("middleware/inflight: WithPrefetch requires n >= 0")
 	}
 	return func(c *config) { c.prefetch = n }
+}
+
+// WithMaxPrefetching bounds how many requests read their body before a
+// slot at once (default: the bulkhead's capacity), so prefetches hold at
+// most n times the prefetch in memory. A request with a body beyond them
+// is refused with 503 and Retry-After; a request without a body does not
+// count. Panics if n is not positive.
+func WithMaxPrefetching(n int) Option {
+	if n <= 0 {
+		panic("middleware/inflight: WithMaxPrefetching requires n > 0")
+	}
+	return func(c *config) { c.prefetching = n }
 }
 
 // Middleware runs each request while it holds a slot of slots and
@@ -104,27 +120,68 @@ func Middleware(slots *bulkhead.Bulkhead, opts ...Option) func(http.Handler) htt
 		}
 		opt(&cfg)
 	}
-	retryAfter := strconv.FormatInt(int64((cfg.retryAfter+time.Second-1)/time.Second), 10)
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if cfg.isExempt(r) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			prefetch(r, cfg.prefetch)
-			release, err := slots.Acquire(r.Context())
-			if errors.Is(err, context.Canceled) {
-				return // the client is gone; nobody reads an answer
-			}
-			if err != nil {
-				w.Header().Set("Retry-After", retryAfter)
-				cfg.writeError(w, r, http.StatusServiceUnavailable, "server busy")
-				return
-			}
-			defer release()
-			next.ServeHTTP(w, r)
-		})
+	if cfg.prefetching == 0 {
+		cfg.prefetching = slots.Capacity()
 	}
+	l := &limiter{
+		config:      cfg,
+		slots:       slots,
+		prefetching: make(chan struct{}, cfg.prefetching),
+		retryAfter:  strconv.FormatInt(int64((cfg.retryAfter+time.Second-1)/time.Second), 10),
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serve(next, w, r) })
+	}
+}
+
+// limiter is one Middleware: its settings, slots and prefetches.
+type limiter struct {
+	config
+	slots       *bulkhead.Bulkhead
+	prefetching chan struct{}
+	retryAfter  string
+}
+
+func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
+	if l.isExempt(r) {
+		next.ServeHTTP(w, r)
+		return
+	}
+	if !l.read(r) {
+		l.refuse(w, r)
+		return
+	}
+	release, err := l.slots.Acquire(r.Context())
+	if errors.Is(err, context.Canceled) {
+		return // the client is gone; nobody reads an answer
+	}
+	if err != nil {
+		l.refuse(w, r)
+		return
+	}
+	defer release()
+	next.ServeHTTP(w, r)
+}
+
+// read prefetches r's body, or reports false when as many requests as
+// allowed already read theirs.
+func (l *limiter) read(r *http.Request) bool {
+	if l.prefetch == 0 || !hasBody(r) {
+		return true
+	}
+	select {
+	case l.prefetching <- struct{}{}:
+		defer func() { <-l.prefetching }()
+		prefetch(r, l.prefetch)
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *limiter) refuse(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", l.retryAfter)
+	l.writeError(w, r, http.StatusServiceUnavailable, "server busy")
 }
 
 func (c *config) isExempt(r *http.Request) bool {
@@ -136,16 +193,19 @@ func (c *config) isExempt(r *http.Request) bool {
 	return false
 }
 
+func hasBody(r *http.Request) bool { return r.Body != nil && r.Body != http.NoBody }
+
+// initialPrefetch is the buffer a prefetch starts with; it grows as bytes
+// arrive, never on what Content-Length announces.
+const initialPrefetch = 4 << 10
+
 // prefetch reads up to n bytes of r's body and puts them back in front
 // of the rest. A read error (a deadline, a body over its limit) is kept
 // for the handler, which reads it after the bytes that came.
 func prefetch(r *http.Request, n int64) {
-	if n == 0 || r.Body == nil || r.Body == http.NoBody {
-		return
-	}
-	size := n
-	if r.ContentLength >= 0 && r.ContentLength < n {
-		size = r.ContentLength + 1 // +1 to see EOF without a second buffer
+	size := min(n, initialPrefetch)
+	if r.ContentLength >= 0 && r.ContentLength < size {
+		size = r.ContentLength + 1 // +1 to see EOF without growing
 	}
 	buf := bytes.NewBuffer(make([]byte, 0, size))
 	_, err := buf.ReadFrom(io.LimitReader(r.Body, n))

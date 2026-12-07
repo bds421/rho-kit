@@ -285,9 +285,11 @@ func WithDrainTimeout(d time.Duration) Option {
 // WithInFlightLimit. Size slots to what the server and its database serve
 // at once; [bulkhead.WithMetrics] exports the requests in flight and the
 // ones refused. The bulkhead's wait must be shorter than the stack's
-// timeout, which would otherwise answer first and hide the refusal, and
-// the default stack must be on, which marks the ordinary requests: the
-// Builder panics otherwise. Panics as [inflight.Middleware] does.
+// timeout, which would otherwise answer first and hide the refusal; the
+// default stack must be on, which marks the ordinary requests; and
+// [stack.WithBodyDeadline] must bound the bodies the limit reads before a
+// slot: the Builder panics otherwise. Panics as [inflight.Middleware]
+// does.
 func WithInFlightLimit(slots *bulkhead.Bulkhead, opts ...inflight.Option) Option {
 	all := append([]inflight.Option{inflight.WithExempt(notOrdinary)}, opts...)
 	limit := inFlightLimit{slots: slots, middleware: inflight.Middleware(slots, all...)}
@@ -361,6 +363,11 @@ func (m *httpModule) PublicMiddleware() []app.PhasedMiddleware {
 		panic("app/http: WithInFlightLimit needs the default stack, which marks the ordinary requests")
 	}
 	stacked := stack.Resolve(m.cfg.stackOpts...)
+	if stacked.BodyIdle <= 0 {
+		// The limit reads bodies before a slot; without a body deadline a
+		// client could keep a prefetch open for the server's ReadTimeout.
+		panic("app/http: WithInFlightLimit needs stack.WithBodyDeadline")
+	}
 	out := make([]app.PhasedMiddleware, 0, len(m.cfg.inFlight))
 	for _, limit := range m.cfg.inFlight {
 		if stacked.EnableTimeout && stacked.Timeout > 0 && limit.slots.MaxQueueWait() >= stacked.Timeout {

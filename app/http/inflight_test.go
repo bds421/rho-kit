@@ -76,7 +76,7 @@ func TestInFlightLimit_StreamingRoutesTakeNoSlot(t *testing.T) {
 	defer hold()
 	url := inFlightServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	}), WithStackOptions(stack.WithStreamingRoutes(stack.StreamingRoute{Pattern: "GET /files/{id}", Timeout: time.Minute, Idle: time.Second})),
+	}), WithStackOptions(stack.WithBodyDeadline(time.Second, 0), stack.WithStreamingRoutes(stack.StreamingRoute{Pattern: "GET /files/{id}", Timeout: time.Minute, Idle: time.Second})),
 		WithInFlightLimit(slots))
 	for path, want := range map[string]int{"/files/1": http.StatusNoContent, "/me": http.StatusServiceUnavailable} {
 		resp, err := http.Get(url + path)
@@ -89,13 +89,16 @@ func TestInFlightLimit_StreamingRoutesTakeNoSlot(t *testing.T) {
 func TestInFlightLimit_RefusesAMisconfiguration(t *testing.T) {
 	waits := bulkhead.New("api", 1, bulkhead.WithMaxQueueWait(time.Second), bulkhead.WithMaxQueue(1))
 	assert.Panics(t, func() {
-		Module(WithStackOptions(stack.WithTimeout(time.Second)), WithInFlightLimit(waits)).(*httpModule).PublicMiddleware()
+		Module(WithStackOptions(stack.WithTimeout(time.Second), stack.WithBodyDeadline(time.Second, 0)), WithInFlightLimit(waits)).(*httpModule).PublicMiddleware()
 	}, "a wait as long as the timeout")
 	assert.Panics(t, func() {
 		Module(WithoutDefaultStack(), WithInFlightLimit(bulkhead.New("api", 1))).(*httpModule).PublicMiddleware()
 	}, "no stack marks the ordinary requests")
+	assert.Panics(t, func() {
+		Module(WithInFlightLimit(bulkhead.New("api", 1))).(*httpModule).PublicMiddleware()
+	}, "no body deadline bounds the prefetch")
 	assert.NotPanics(t, func() {
-		Module(WithStackOptions(stack.WithoutTimeout()), WithInFlightLimit(waits)).(*httpModule).PublicMiddleware()
+		Module(WithStackOptions(stack.WithoutTimeout(), stack.WithBodyDeadline(time.Second, 0)), WithInFlightLimit(waits)).(*httpModule).PublicMiddleware()
 	})
 	assert.Empty(t, Module().(*httpModule).PublicMiddleware())
 }

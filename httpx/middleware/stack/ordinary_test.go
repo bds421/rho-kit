@@ -85,7 +85,7 @@ func TestBodyDeadlineCutsOffATricklingBody(t *testing.T) {
 
 // The deadline is armed only while a read waits: once the body is read,
 // it is back at the request's end, so a handler that keeps working is not
-// cut off.
+// cut off; after the handler, what net/http still reads waits at most idle.
 func TestBodyDeadlineIsArmedOnlyWhileReading(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := Default(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,14 +94,17 @@ func TestBodyDeadlineIsArmedOnlyWhileReading(t *testing.T) {
 	}), logger, WithoutMetrics(), WithTimeout(time.Minute), WithBodyDeadline(time.Second, 1<<10))
 	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/orders", strings.NewReader("body")))
-	if len(rec.read) < 2 {
-		t.Fatalf("read deadlines %v, want armed and disarmed", rec.read)
+	if len(rec.read) < 3 {
+		t.Fatalf("read deadlines %v, want armed, disarmed and the tail", rec.read)
 	}
 	if armed := time.Until(rec.read[0]); armed <= 0 || armed > time.Second {
 		t.Errorf("armed for %v, want within idle", armed)
 	}
-	if last := time.Until(rec.read[len(rec.read)-1]); last < 50*time.Second {
-		t.Errorf("deadline after the body in %v, want the request's minute", last)
+	if disarmed := time.Until(rec.read[len(rec.read)-2]); disarmed < 50*time.Second {
+		t.Errorf("deadline after the body in %v, want the request's minute", disarmed)
+	}
+	if tail := time.Until(rec.read[len(rec.read)-1]); tail <= 0 || tail > time.Second {
+		t.Errorf("deadline after the handler in %v, want within idle", tail)
 	}
 }
 
@@ -127,5 +130,40 @@ func TestResolveAppliesTheOptionsToTheDefaults(t *testing.T) {
 	}
 	if cfg := Resolve(WithTimeout(time.Second), WithoutTimeout()); cfg.Timeout != time.Second || cfg.EnableTimeout {
 		t.Errorf("options %v, %v", cfg.Timeout, cfg.EnableTimeout)
+	}
+}
+
+// The body budget never outlasts the server's ReadTimeout, which bounded
+// the body before, nor a finite default when no timeout is set at all.
+func TestBodyBudgetHasAFiniteEnd(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct {
+		name   string
+		server *http.Server
+		opts   []Option
+		within time.Duration
+	}{
+		{"the server's read timeout below the request timeout", &http.Server{ReadTimeout: 2 * time.Second}, []Option{WithTimeout(time.Minute)}, 2 * time.Second},
+		{"the server's read timeout without a request timeout", &http.Server{ReadTimeout: 2 * time.Second}, []Option{WithoutTimeout()}, 2 * time.Second},
+		{"no timeout at all", &http.Server{}, []Option{WithoutTimeout()}, defaultBodyEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := Default(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			}), logger, append([]Option{WithoutMetrics(), WithBodyDeadline(time.Second, 0)}, tc.opts...)...)
+			rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			req := httptest.NewRequest(http.MethodPost, "/api/orders", strings.NewReader("body"))
+			req = req.WithContext(context.WithValue(req.Context(), http.ServerContextKey, tc.server))
+			h.ServeHTTP(rec, req)
+			if len(rec.read) == 0 {
+				t.Fatal("no read deadline")
+			}
+			for _, d := range rec.read {
+				if left := time.Until(d); left > tc.within {
+					t.Errorf("a read deadline in %v, want within %v", left, tc.within)
+				}
+			}
+		})
 	}
 }

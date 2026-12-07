@@ -21,9 +21,9 @@ func IsOrdinary(r *http.Request) bool {
 	return ordinary
 }
 
-// noEnd stands for "no request deadline" in a body budget when the
-// timeout is off: a deadline that far never fires.
-const noEnd = 100 * 365 * 24 * time.Hour
+// defaultBodyEnd bounds a body budget when neither the timeout nor the
+// server's ReadTimeout does.
+const defaultBodyEnd = 30 * time.Second
 
 // WithBodyDeadline bounds how the body of an ordinary request
 // ([IsOrdinary]) may arrive, as a streaming route's MinRate and Idle do
@@ -33,8 +33,10 @@ const noEnd = 100 * 365 * 24 * time.Hour
 // is cut off: its reads fail with [ErrTransferTooSlow] or a deadline
 // error, and the handler answers its error. The deadline is armed only
 // while a read waits, so a handler that stops reading before EOF is not
-// cut off later. Without it, a body is bounded only by the server's
-// ReadTimeout, and a request that holds a resource (an in-flight slot, a
+// cut off later. All reads end by the request's timeout or the server's
+// ReadTimeout, whichever comes first (30 s when neither is set), and
+// what net/http reads after the handler waits at most idle. Without it,
+// a body is bounded only by the server's ReadTimeout, and a request that holds a resource (an in-flight slot, a
 // database connection) while its body trickles holds it that long.
 // Panics if idle is not positive or minRate is negative.
 func WithBodyDeadline(idle time.Duration, minRate int64) Option {
@@ -47,19 +49,39 @@ func WithBodyDeadline(idle time.Duration, minRate int64) Option {
 // ordinary marks the request as ordinary and puts its body under the
 // body deadline, then runs next.
 func (cfg *Config) ordinary(next http.Handler) http.Handler {
-	request := noEnd
+	var request time.Duration
 	if cfg.EnableTimeout && cfg.Timeout > 0 {
 		request = cfg.Timeout
 	}
 	idle, minRate := cfg.BodyIdle, cfg.BodyMinRate
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), ordinaryKey{}, true))
-		if idle > 0 && r.Body != nil && r.Body != http.NoBody {
-			rc := http.NewResponseController(w)
-			r.Body = &budgetBody{ReadCloser: r.Body, budget: &transferBudget{
-				idle: idle, minRate: minRate, end: time.Now().Add(request), set: rc.SetReadDeadline, now: time.Now,
-			}}
+		if idle <= 0 || r.Body == nil || r.Body == http.NoBody {
+			next.ServeHTTP(w, r)
+			return
 		}
+		rc := http.NewResponseController(w)
+		r.Body = &budgetBody{ReadCloser: r.Body, budget: &transferBudget{
+			idle: idle, minRate: minRate, end: time.Now().Add(bodyEnd(r, request)), set: rc.SetReadDeadline, now: time.Now,
+		}}
+		// What net/http still reads after the handler (the drain of an
+		// unread body) waits at most idle, as after a streaming route.
+		defer func() { _ = rc.SetReadDeadline(time.Now().Add(idle)) }()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// bodyEnd is how long a body may take in all: the request's timeout, but
+// never past the server's ReadTimeout, which bounded it before the
+// budget moved the deadline; defaultBodyEnd when neither is set.
+func bodyEnd(r *http.Request, request time.Duration) time.Duration {
+	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.ReadTimeout > 0 {
+		if request <= 0 || srv.ReadTimeout < request {
+			request = srv.ReadTimeout
+		}
+	}
+	if request <= 0 {
+		return defaultBodyEnd
+	}
+	return request
 }
