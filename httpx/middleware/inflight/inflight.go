@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/bds421/rho-kit/httpx/v2"
+	"github.com/bds421/rho-kit/httpx/v2/middleware/clientip"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
 	"github.com/bds421/rho-kit/resilience/v2/bulkhead"
 )
@@ -41,6 +44,8 @@ type config struct {
 	retryAfter time.Duration
 	maxBody    int64
 	budget     int64
+	perAddress int64
+	trusted    []*net.IPNet
 	exempt     []func(*http.Request) bool
 	writeError func(w http.ResponseWriter, r *http.Request, status int, message string)
 }
@@ -106,6 +111,20 @@ func WithBodyBudget(n int64) Option {
 	return func(c *config) { c.budget = n }
 }
 
+// WithBodyBudgetPerAddress bounds the body bytes the requests of one client
+// address hold before their slot, so one client cannot spend the shared
+// [WithBodyBudget] for everyone: a request past its address's share is
+// refused with 503 and Retry-After. The address is the one
+// [clientip.ClientIPWithTrustedProxies] finds behind trusted, an IPv6
+// address counted by its /64 ([clientip.Key]). It is counted in the same
+// 4 KiB chunks as the budget. Panics if n is not positive.
+func WithBodyBudgetPerAddress(n int64, trusted []*net.IPNet) Option {
+	if n <= 0 {
+		panic("middleware/inflight: WithBodyBudgetPerAddress requires n > 0")
+	}
+	return func(c *config) { c.perAddress, c.trusted = n, trusted }
+}
+
 // Middleware runs each request while it holds a slot of slots and
 // refuses it with 503 and Retry-After when none frees within the
 // bulkhead's wait or before the request's deadline, or when as many as
@@ -138,6 +157,7 @@ func Middleware(slots *bulkhead.Bulkhead, opts ...Option) func(http.Handler) htt
 		config:     cfg,
 		slots:      slots,
 		retryAfter: strconv.FormatInt(int64((cfg.retryAfter+time.Second-1)/time.Second), 10),
+		byAddress:  map[string]int64{},
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serve(next, w, r) })
@@ -151,6 +171,10 @@ type limiter struct {
 	retryAfter string
 	// reserved is the body budget the requests under way hold.
 	reserved atomic.Int64
+	// byAddress is what each address's requests hold of it, with
+	// WithBodyBudgetPerAddress; an address holding nothing has no entry.
+	mu        sync.Mutex
+	byAddress map[string]int64
 }
 
 func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
@@ -160,8 +184,9 @@ func (l *limiter) serve(next http.Handler, w http.ResponseWriter, r *http.Reques
 	}
 	if _, read := r.Body.(*replay); !read && r.Body != nil && r.Body != http.NoBody {
 		// A second limit in the chain finds the body already in memory.
-		held, status := l.read(r)
-		defer l.reserved.Add(-held) // the body lives until the handler is done
+		address := l.address(r)
+		held, status := l.read(r, address)
+		defer l.give(address, held) // the body lives until the handler is done
 		if status != 0 {
 			l.answer(w, r, status)
 			return
@@ -211,7 +236,7 @@ func (l *limiter) answer(w http.ResponseWriter, r *http.Request, status int) {
 // status to answer: 503 when the budget is spent or r has no body
 // deadline, 413 for a body over the maximum, 408 when the body failed to
 // arrive.
-func (l *limiter) read(r *http.Request) (held int64, status int) {
+func (l *limiter) read(r *http.Request, address string) (held int64, status int) {
 	if !stack.HasBodyDeadline(r) {
 		return 0, http.StatusServiceUnavailable // fail closed: nothing bounds the body
 	}
@@ -226,7 +251,7 @@ func (l *limiter) read(r *http.Request) (held int64, status int) {
 		}
 		for arrived := scratch[:k]; len(arrived) > 0; {
 			if len(last) == cap(last) {
-				if !l.reserve(readChunk) {
+				if !l.reserve(address, readChunk) {
 					return held, http.StatusServiceUnavailable
 				}
 				held += readChunk
@@ -251,14 +276,49 @@ func (l *limiter) read(r *http.Request) (held int64, status int) {
 	}
 }
 
-// reserve takes n bytes of the body budget, or reports false when the
-// requests under way already hold it.
-func (l *limiter) reserve(n int64) bool {
+// address is r's client address as WithBodyBudgetPerAddress counts it, ""
+// without that option.
+func (l *limiter) address(r *http.Request) string {
+	if l.perAddress == 0 {
+		return ""
+	}
+	return clientip.Key(clientip.ClientIPWithTrustedProxies(r, l.trusted))
+}
+
+// reserve takes n bytes of the body budget and of address's share, or
+// reports false when the requests under way already hold either.
+func (l *limiter) reserve(address string, n int64) bool {
 	if l.reserved.Add(n) > l.budget {
 		l.reserved.Add(-n)
 		return false
 	}
+	if l.perAddress == 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byAddress[address]+n > l.perAddress {
+		l.reserved.Add(-n)
+		return false
+	}
+	l.byAddress[address] += n
 	return true
+}
+
+// give returns n bytes that address's request held.
+func (l *limiter) give(address string, n int64) {
+	if n == 0 {
+		return
+	}
+	l.reserved.Add(-n)
+	if l.perAddress == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byAddress[address] -= n; l.byAddress[address] <= 0 {
+		delete(l.byAddress, address)
+	}
 }
 
 // replay is a body read into memory; Close closes the original.

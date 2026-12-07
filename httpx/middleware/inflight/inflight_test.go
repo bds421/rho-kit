@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bds421/rho-kit/httpx/v2/middleware/clientip"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/inflight"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
 	"github.com/bds421/rho-kit/resilience/v2/bulkhead"
@@ -136,6 +137,7 @@ func TestMiddleware_PanicsOnMisconfiguration(t *testing.T) {
 	assert.Panics(t, func() { inflight.WithExempt(nil) })
 	assert.Panics(t, func() { inflight.WithMaxBody(0) })
 	assert.Panics(t, func() { inflight.WithBodyBudget(0) })
+	assert.Panics(t, func() { inflight.WithBodyBudgetPerAddress(0, nil) })
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1), nil) })
 }
 
@@ -263,6 +265,50 @@ func TestMiddleware_BodyBudget(t *testing.T) {
 		require.NoError(t, send.Close())
 		assert.Equal(t, http.StatusNoContent, <-done)
 		assert.Equal(t, http.StatusNoContent, post(h, bytes.NewReader(make([]byte, 3*chunk))).Code, "the shares are back")
+	})
+}
+
+// One address's slow bodies hold at most its share of the budget: another
+// address's request is still served, behind a trusted proxy too, and an
+// IPv6 host is counted by its /64.
+func TestMiddleware_BodyBudgetPerAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = 4 << 10
+		proxy := clientip.ParseTrustedProxies([]string{"10.0.0.0/8"})
+		h := stacked(inflight.Middleware(bulkhead.New("api", 64), inflight.WithBodyBudget(64*chunk),
+			inflight.WithBodyBudgetPerAddress(2*chunk, proxy))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+		})))
+		from := func(client string, body io.Reader) int {
+			req := httptest.NewRequest(http.MethodPost, "/", body)
+			req.RemoteAddr = "10.0.0.1:443"
+			req.Header.Set("X-Forwarded-For", client)
+			req.Header.Set("Authorization", "Bearer any")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Code
+		}
+		var senders []*io.PipeWriter
+		done := make(chan int, 8)
+		for range 2 { // each holds one chunk of the address's two
+			body, send := io.Pipe()
+			senders = append(senders, send)
+			go func() { done <- from("2001:db8::1", body) }()
+			go func() { _, _ = send.Write([]byte("x")) }()
+		}
+		synctest.Wait()
+
+		assert.Equal(t, http.StatusServiceUnavailable, from("2001:db8::2", strings.NewReader("y")), "the same /64 has spent its share")
+		assert.Equal(t, http.StatusNoContent, from("2001:db8:0:1::1", strings.NewReader("y")), "another /64 is served")
+		assert.Equal(t, http.StatusNoContent, from("198.51.100.7", strings.NewReader("y")), "another address is served")
+
+		for _, send := range senders {
+			require.NoError(t, send.Close())
+		}
+		assert.Equal(t, http.StatusNoContent, <-done)
+		assert.Equal(t, http.StatusNoContent, <-done)
+		assert.Equal(t, http.StatusNoContent, from("2001:db8::2", strings.NewReader("y")), "the share is back")
 	})
 }
 

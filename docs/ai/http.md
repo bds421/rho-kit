@@ -426,7 +426,9 @@ A slot bounds work, not a client's pace:
   second `WithInFlightLimit` of their own.
 - The budget is shared, and nobody is signed in before the body is read: clients
   that send large bodies and then hold them open can spend it, and every request
-  with a body (signed-in ones too) is refused until they stop. Size it so the
+  with a body (signed-in ones too) is refused until they stop. Cap each client
+  address's share with `inflight.WithBodyBudgetPerAddress(n, trustedProxies)`
+  (IPv6 counted by its /64), so it takes many addresses, not one. Size it so the
   rate limit makes that expensive: a body is held about
   min(idle + maxBody/minRate, timeout, `ReadTimeout`), and the budget should be
   at least the rate limit's allowance per second, summed over clients, times

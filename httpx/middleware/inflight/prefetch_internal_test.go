@@ -25,7 +25,7 @@ func TestReadChargesOnlyWhatArrived(t *testing.T) {
 			return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
-				held, _ = l.read(r)
+				held, _ = l.read(r, "")
 				runtime.ReadMemStats(&after)
 				grown = after.TotalAlloc - before.TotalAlloc
 			})

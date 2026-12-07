@@ -21,9 +21,10 @@
     bytes arrived for them, so the budget is the memory bodies take; a
     request that finds it spent is refused with 503.
   - Slow senders cannot hold slots, but the byte budget is shared before
-    anyone is signed in: clients that send large bodies and hold them open
-    can spend it, and requests with a body get 503 until they stop. Size
-    the budget against the rate limit (`docs/ai/http.md`).
+    anyone is signed in. `inflight.WithBodyBudgetPerAddress` caps what one
+    client address (behind trusted proxies, IPv6 by its /64) holds of it,
+    so one host cannot spend it for everyone; size the budget against
+    the rate limit (`docs/ai/http.md`).
   - Only ordinary requests count (`stack.IsOrdinary`); `inflight.WithExempt`
     passes others, and a second `WithInFlightLimit` gives them a limit of
     their own.
