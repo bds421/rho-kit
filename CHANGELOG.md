@@ -33,6 +33,16 @@
   `current_database()` as its `current_user` and refuses to start
   otherwise, which `pgxbackend.WithPool(ctx, main, named)` requires.
 
+### runtime/lifecycle
+
+- **fix: the Runner no longer starts a component it already stopped.**
+  `Run` starts each component on its own goroutine, and a shutdown right
+  after startup could stop a component before its goroutine called
+  `Start`; `Start` then ran after `Stop`, and a component whose `Start`
+  waits for a later `Stop` (a server that shuts down before it listens)
+  blocked `Run` for good. The Runner now records the stop under a lock and
+  skips `Start` for a component already stopped.
+
 ## v2.81.0 — 2026-12-06
 
 ### infra/outbox

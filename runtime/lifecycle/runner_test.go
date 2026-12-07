@@ -782,3 +782,58 @@ func TestRunner_AComponentStoppedBeforeItStartedEndsCleanly(t *testing.T) {
 	cancel()
 	require.NoError(t, r.Run(ctx))
 }
+
+// stopWaiter is a component whose Start blocks until a Stop that comes
+// after it began: started after its Stop, it would block for good, as a
+// server whose shutdown ran before it listened.
+type stopWaiter struct {
+	mu      sync.Mutex
+	started bool
+	stopped chan struct{}
+}
+
+func (c *stopWaiter) Start(context.Context) error {
+	c.mu.Lock()
+	c.started = true
+	stop := make(chan struct{})
+	c.stopped = stop
+	c.mu.Unlock()
+	<-stop
+	return nil
+}
+
+func (c *stopWaiter) Stop(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped != nil {
+		close(c.stopped)
+		c.stopped = nil
+	}
+	return nil
+}
+
+// TestRunner_SkipsStartOfAStoppedComponent: a component the shutdown
+// stopped before its goroutine reached Start is not started, so a Start
+// that waits for a later Stop cannot hang Run.
+func TestRunner_SkipsStartOfAStoppedComponent(t *testing.T) {
+	r := NewRunner(slog.New(slog.DiscardHandler))
+	c := &stopWaiter{}
+	r.Add("server", c)
+	nc := r.components[0]
+	require.NoError(t, r.stopOne(t.Context(), nc), "the shutdown stops it first")
+
+	done := make(chan error, 1)
+	go func() { done <- r.runComponent(t.Context(), nc) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(runnerTestTimeout):
+		t.Fatal("the runner started a component after its Stop")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	assert.False(t, c.started)
+}
+
+// runnerTestTimeout bounds a wait that would otherwise hang.
+const runnerTestTimeout = 10 * time.Second

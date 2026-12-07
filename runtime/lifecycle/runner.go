@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +29,32 @@ type namedComponent struct {
 	name       string
 	component  Component
 	stopBudget time.Duration
+	// state is shared by the copies of the component's entry.
+	state *componentState
+}
+
+// componentState records whether the runner stopped a component, so it
+// never starts one it already stopped: Run starts every component on its
+// own goroutine, and a shutdown can stop a component before its goroutine
+// reaches Start.
+type componentState struct {
+	mu      sync.Mutex
+	stopped bool
+}
+
+// start reports whether the component may start; false once it was
+// stopped.
+func (s *componentState) start() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.stopped
+}
+
+// stop marks the component stopped.
+func (s *componentState) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
 }
 
 // ComponentOption configures one component registered with [Runner.Add].
@@ -137,7 +164,7 @@ func (r *Runner) Add(name string, c Component, opts ...ComponentOption) *Runner 
 	if c == nil {
 		panic("lifecycle: Runner.Add requires a non-nil component")
 	}
-	nc := namedComponent{name: name, component: c}
+	nc := namedComponent{name: name, component: c, state: &componentState{}}
 	for _, opt := range opts {
 		if opt == nil {
 			panic("lifecycle: Runner.Add option must not be nil")
@@ -319,6 +346,13 @@ func (r *Runner) runComponent(gCtx context.Context, nc namedComponent) (retErr e
 		}
 	}()
 
+	if !nc.state.start() {
+		// Stop came first: starting now could block for good. A Stop that
+		// comes between this check and Start is the usual Stop during
+		// Start, which components handle.
+		r.logger.Info("component stopped before it started", logattr.Component(nc.name))
+		return nil
+	}
 	r.logger.Info("component starting", logattr.Component(nc.name))
 
 	startCtx, span := startComponentSpan(gCtx, "lifecycle.Start", nc.name)
@@ -356,7 +390,8 @@ func (r *Runner) runBeforeStop(forceCtx context.Context) (err error) {
 }
 
 // stopAll stops all components sequentially in reverse registration order.
-// Components that have not yet finished starting will still receive Stop —
+// Components that have not yet finished starting will still receive Stop,
+// and one whose goroutine has not reached Start yet is then not started —
 // implementations must handle this gracefully (FuncComponent.Stop is safe
 // before Start; http.Server.Shutdown is safe before ListenAndServe).
 // The parent context allows force-cancellation (second signal) to interrupt
@@ -461,6 +496,7 @@ func (r *Runner) stopOne(parent context.Context, nc namedComponent) (retErr erro
 		}
 	}()
 
+	nc.state.stop()
 	r.logger.Info("stopping component", slog.String("component", nc.name))
 	stopStart := time.Now()
 
