@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.86.0 — 2026-12-07
 
 ### realtime/centrifuge
 
