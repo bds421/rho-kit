@@ -77,7 +77,9 @@ func TestAlternateOf_ChecksTheSession(t *testing.T) {
 	mainRole := u.User.Username()
 	_, err = pool.Pool().Exec(t.Context(), "CREATE ROLE relay_other LOGIN PASSWORD 'relay-other'")
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = pool.Pool().Exec(t.Context(), "DROP OWNED BY relay_other; DROP ROLE relay_other") })
+	t.Cleanup(func() {
+		_, _ = pool.Pool().Exec(context.Background(), "DROP OWNED BY relay_other; DROP ROLE relay_other")
+	})
 	_, err = pool.Pool().Exec(t.Context(), "GRANT CONNECT ON DATABASE "+pgx.Identifier{u.Path[1:]}.Sanitize()+" TO relay_other")
 	require.NoError(t, err)
 	_, err = pool.Pool().Exec(t.Context(), "GRANT "+pgx.Identifier{mainRole}.Sanitize()+" TO relay_other")
