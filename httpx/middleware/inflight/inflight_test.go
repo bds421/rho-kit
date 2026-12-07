@@ -303,7 +303,6 @@ func TestMiddleware_BodyBudgetPerAddress(t *testing.T) {
 		synctest.Wait()
 
 		assert.Equal(t, http.StatusServiceUnavailable, from("2001:db8::2", strings.NewReader("y")), "the same /64 has spent its share")
-		// The refusal took nothing of the shared budget: its last chunk is still free.
 		assert.Equal(t, http.StatusNoContent, from("2001:db8:0:1::1", strings.NewReader("y")), "another /64 is served")
 		assert.Equal(t, http.StatusNoContent, from("198.51.100.7", strings.NewReader("y")), "another address is served")
 
