@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.82.0 — 2026-12-07
+
+### infra/sqldb/pgx
+
+- **feat: `WithPool(ctx, p)` names the pool a ctx's queries run on.**
+  `Pool.Querier`, `Pool.InTx` and `Pool.Notify` of every pool use `p` when
+  ctx carries no transaction, so background work keeps its own connections
+  through stores and services built on the requests' pool. A transaction
+  in ctx always wins: it never moves to another pool and nothing nested
+  takes a second connection; `RefuseNestedAcquire` checks each pool, and
+  `AfterEnd` and `BeforeCommit` run as before on whichever pool runs the
+  transaction. `Querier` on a nil or uninitialised pool now returns a
+  querier whose calls fail instead of panicking.
+
+### app/postgres
+
+- **feat: `Named(name, cfg)` opens a second pool next to `Module`.** It is
+  the module `postgres-<name>`, publishes its pool under
+  `NamedResourceKey(name)` (read it with `NamedPool(infra, name)`), reports
+  the health check `postgres-<name>` and labels its metrics with the
+  instance `<name>`. It takes no migrations and closes after the
+  background tasks that use it. Hand it to that work with
+  `pgxbackend.WithPool`.
+
 ## v2.81.0 — 2026-12-06
 
 ### infra/outbox

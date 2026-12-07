@@ -27,6 +27,10 @@
 // [WithMigrationsAllowAhead] lets an older release start against a database
 // a newer release migrated.
 //
+// [Named] opens a second pool, for example for background work, published
+// under [NamedResourceKey]; pgxbackend.WithPool makes stores built on the
+// main pool run on it.
+//
 // Failure semantics: Module panics if cfg.DSN is empty; the pgx package's
 // Connect rejects non-loopback DSNs that disable TLS so misconfigured
 // sslmode values fail closed.

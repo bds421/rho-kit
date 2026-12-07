@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"regexp"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/prometheus/client_golang/prometheus"
@@ -177,7 +178,57 @@ func Module(cfg pgxbackend.Config, opts ...Option) app.Module {
 		opt(&mc)
 	}
 	mc.validateMigrationSets()
-	return &pgxModule{cfg: mc}
+	return &pgxModule{cfg: mc, name: ModuleName, key: ResourceKey, check: "postgres"}
+}
+
+// namePattern is what a named pool's name may look like: it becomes part of
+// the module name, the resource key, the health check and the metrics
+// instance.
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// Named returns an [app.Module] that opens a second, named pool next to
+// [Module], for example one that background work uses so that it keeps
+// connections the requests cannot take. The module is "postgres-<name>",
+// publishes its pool under [NamedResourceKey] (read it with [NamedPool]),
+// reports the health check "postgres-<name>" and labels its metrics with
+// instance name unless [WithInstance] says otherwise. Like every module it
+// stops after the background tasks, so work that uses the pool finishes
+// first. Hand the pool to that work with pgxbackend.WithPool, so stores
+// built on the main pool run on it.
+//
+// Migrations belong to the main pool's [Module]; Named panics on a
+// migration option, on a name that is not lowercase letters, digits and
+// dashes starting with a letter, and on an empty DSN.
+func Named(name string, cfg pgxbackend.Config, opts ...Option) app.Module {
+	if !namePattern.MatchString(name) {
+		panic(fmt.Sprintf("postgres: Named requires a name of lowercase letters, digits and dashes, got %q", name))
+	}
+	if cfg.DSN == "" {
+		panic("postgres: Named requires a non-empty DSN")
+	}
+	mc := moduleConfig{cfg: cfg, instance: name}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("postgres: Named option must not be nil")
+		}
+		opt(&mc)
+	}
+	if len(mc.migrations) > 0 || mc.allowAhead {
+		panic("postgres: Named takes no migrations; register them on Module")
+	}
+	return &pgxModule{cfg: mc, name: ModuleName + "-" + name, key: NamedResourceKey(name), check: "postgres-" + name}
+}
+
+// NamedResourceKey is the Infrastructure.Resource key under which [Named]
+// publishes the pool called name.
+func NamedResourceKey(name string) string {
+	return ResourceKey + "/" + name
+}
+
+// NamedPool returns the pool [Named] published as name, or nil when no
+// such module was registered.
+func NamedPool(infra app.Infrastructure, name string) *pgxbackend.Pool {
+	return poolAt(infra, NamedResourceKey(name))
 }
 
 // pgxModule wires a pgx-native Postgres pool into the Builder.
@@ -185,6 +236,9 @@ type pgxModule struct {
 	app.BaseModule
 
 	cfg   moduleConfig
+	name  string // module name
+	key   string // resource key
+	check string // health check name
 	pool  *pgxbackend.Pool
 	sqlDB *sql.DB
 	log   *slog.Logger
@@ -193,7 +247,7 @@ type pgxModule struct {
 // ModuleName is the registered Module.Name() value.
 const ModuleName = "postgres"
 
-func (m *pgxModule) Name() string { return ModuleName }
+func (m *pgxModule) Name() string { return m.name }
 
 // SQLDB returns the stdlib database handle over the module pool. The
 // handle is created once during Init and must not be closed by callers —
@@ -218,7 +272,7 @@ func (m *pgxModule) Init(ctx context.Context, mc app.ModuleContext) error {
 	}
 	m.pool = pool
 	m.sqlDB = stdlib.OpenDBFromPool(pool.Pool())
-	mc.Logger.Info("postgres pool configured")
+	mc.Logger.Info("postgres pool configured", "module", m.name)
 
 	// Wire the pgxpool stat collector to Prometheus. The collector reads
 	// pool.Stat() at scrape time, so there is no background goroutine to
@@ -279,7 +333,7 @@ func (m *pgxModule) HealthChecks() []health.DependencyCheck {
 	pool := m.pool
 	return []health.DependencyCheck{
 		{
-			Name: "postgres",
+			Name: m.check,
 			Check: func(ctx context.Context) string {
 				if err := pool.Ping(ctx); err != nil {
 					return health.StatusUnhealthy
@@ -294,7 +348,7 @@ func (m *pgxModule) Populate(infra *app.Infrastructure) {
 	if m.pool == nil {
 		return
 	}
-	infra.SetResource(ResourceKey, m.pool)
+	infra.SetResource(m.key, m.pool)
 }
 
 func (m *pgxModule) Stop(ctx context.Context) error {
@@ -336,7 +390,11 @@ func (m *pgxModule) Stop(ctx context.Context) error {
 //	        // pool is *pgxbackend.Pool
 //	    })
 func Pool(infra app.Infrastructure) *pgxbackend.Pool {
-	v, ok := infra.Resource(ResourceKey)
+	return poolAt(infra, ResourceKey)
+}
+
+func poolAt(infra app.Infrastructure, key string) *pgxbackend.Pool {
+	v, ok := infra.Resource(key)
 	if !ok {
 		return nil
 	}
