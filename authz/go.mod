@@ -13,7 +13,7 @@ module github.com/bds421/rho-kit/authz/v2
 go 1.27.4
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.85.0
+	github.com/bds421/rho-kit/core/v2 v2.86.0
 	github.com/stretchr/testify v1.12.1
 )
 
