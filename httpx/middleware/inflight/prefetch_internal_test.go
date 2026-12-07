@@ -12,8 +12,8 @@ import (
 	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
 )
 
-// A body that announces a large length but sends little costs what it
-// sent, not what it announced, and holds only that of the budget.
+// A body that announces a large length but sends little costs the chunk
+// that holds what it sent, not what it announced.
 func TestReadChargesOnlyWhatArrived(t *testing.T) {
 	const announced = 64 << 20
 	l := &limiter{config: config{maxBody: announced, budget: 1 << 30}}
@@ -36,7 +36,7 @@ func TestReadChargesOnlyWhatArrived(t *testing.T) {
 	if grown > 1<<20 {
 		t.Errorf("read allocated %d bytes for a 4-byte body announced as %d", grown, announced)
 	}
-	if held != 4 || l.reserved.Load() != 4 {
-		t.Errorf("held %d, reserved %d; want the 4 bytes that came", held, l.reserved.Load())
+	if held != readChunk || l.reserved.Load() != readChunk {
+		t.Errorf("held %d, reserved %d; want the one chunk that holds the 4 bytes", held, l.reserved.Load())
 	}
 }

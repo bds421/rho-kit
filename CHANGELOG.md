@@ -16,8 +16,9 @@
     that sends its body slowly holds none, and a request never reads its
     body while it holds one. A body over `inflight.WithMaxBody` (1 MiB by
     default) is answered 413, one that fails to arrive 408, both without
-    a slot. Only bytes that arrived count against
-    `inflight.WithBodyBudget` (64 MiB for all requests together); a
+    a slot. The body is held in 4 KiB chunks, charged against
+    `inflight.WithBodyBudget` (64 MiB for all requests together) once
+    bytes arrived for them, so the budget is the memory bodies take; a
     request that finds it spent is refused with 503.
   - Only ordinary requests count (`stack.IsOrdinary`); `inflight.WithExempt`
     passes others, and a second `WithInFlightLimit` gives them a limit of

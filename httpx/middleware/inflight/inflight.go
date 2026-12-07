@@ -91,10 +91,11 @@ func WithMaxBody(n int64) Option {
 }
 
 // WithBodyBudget bounds the body bytes all requests together hold before
-// their slot (default [DefaultBodyBudget]). Only bytes that arrived
-// count, and a request holds them until its handler returns; one that
-// finds the budget spent is refused with 503 and Retry-After. Panics if n
-// is not positive.
+// their slot (default [DefaultBodyBudget]). A body is held in chunks of
+// 4 KiB, and a chunk counts once bytes arrived for it, so the budget is
+// the memory the bodies take. A request holds its chunks until its handler
+// returns; one that finds the budget spent is refused with 503 and
+// Retry-After. Panics if n is not positive.
 func WithBodyBudget(n int64) Option {
 	if n <= 0 {
 		panic("middleware/inflight: WithBodyBudget requires n > 0")
@@ -200,33 +201,44 @@ func (l *limiter) answer(w http.ResponseWriter, r *http.Request, status int) {
 	}
 }
 
-// read reads r's whole body and hands it on from memory. It charges the
-// body budget only with bytes that arrived, and returns what it charged
-// and, when it could not take the body, the status to answer: 503 when
-// the budget is spent or r has no body deadline, 413 for a body over the
-// maximum, 408 when the body failed to arrive.
+// read reads r's whole body and hands it on from memory. It keeps the body
+// in chunks of readChunk bytes and charges the body budget with a chunk
+// once bytes arrived for it, so what it holds is what it charged. It
+// returns what it charged and, when it could not take the body, the
+// status to answer: 503 when the budget is spent or r has no body
+// deadline, 413 for a body over the maximum, 408 when the body failed to
+// arrive.
 func (l *limiter) read(r *http.Request) (held int64, status int) {
 	if !stack.HasBodyDeadline(r) {
 		return 0, http.StatusServiceUnavailable // fail closed: nothing bounds the body
 	}
-	var buf []byte
-	var chunk [readChunk]byte
+	var chunks []io.Reader
+	var last []byte
+	var size int64
+	var scratch [readChunk]byte
 	for {
-		k, err := r.Body.Read(chunk[:])
-		if k > 0 {
-			if int64(len(buf)+k) > l.maxBody {
-				return held, http.StatusRequestEntityTooLarge
+		k, err := r.Body.Read(scratch[:])
+		if size += int64(k); size > l.maxBody {
+			return held, http.StatusRequestEntityTooLarge
+		}
+		for arrived := scratch[:k]; len(arrived) > 0; {
+			if len(last) == cap(last) {
+				if !l.reserve(readChunk) {
+					return held, http.StatusServiceUnavailable
+				}
+				held += readChunk
+				if last != nil {
+					chunks = append(chunks, bytes.NewReader(last))
+				}
+				last = make([]byte, 0, readChunk)
 			}
-			if !l.reserve(int64(k)) {
-				return held, http.StatusServiceUnavailable
-			}
-			held += int64(k)
-			buf = append(buf, chunk[:k]...)
+			n := min(len(arrived), cap(last)-len(last))
+			last, arrived = append(last, arrived[:n]...), arrived[n:]
 		}
 		var tooLarge *http.MaxBytesError
 		switch {
 		case errors.Is(err, io.EOF):
-			r.Body = &replay{Reader: bytes.NewReader(buf), Closer: r.Body}
+			r.Body = &replay{Reader: io.MultiReader(append(chunks, bytes.NewReader(last))...), Closer: r.Body}
 			return held, 0
 		case errors.As(err, &tooLarge):
 			return held, http.StatusRequestEntityTooLarge

@@ -1,6 +1,7 @@
 package inflight_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -239,27 +240,29 @@ func TestMiddleware_ABodyItCannotTakeIsAnswered(t *testing.T) {
 	}
 }
 
-// Requests together hold at most the body budget before their slot: one
-// that finds it spent is refused, and a request gives its share back.
+// Requests together hold at most the body budget before their slot, in
+// 4 KiB chunks: one that finds it spent is refused, and a request gives
+// its share back.
 func TestMiddleware_BodyBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := stacked(inflight.Middleware(bulkhead.New("api", 4), inflight.WithBodyBudget(8))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const chunk = 4 << 10
+		h := stacked(inflight.Middleware(bulkhead.New("api", 4), inflight.WithBodyBudget(3*chunk))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			w.WriteHeader(http.StatusNoContent)
 		})))
 		body, send := io.Pipe()
 		done := make(chan int)
 		go func() { done <- post(h, body).Code }()
-		go func() { _, _ = send.Write([]byte("123456")) }()
+		go func() { _, _ = send.Write(bytes.Repeat([]byte("x"), chunk+1)) }()
 		synctest.Wait()
 
-		assert.Equal(t, http.StatusServiceUnavailable, post(h, strings.NewReader("abc")).Code, "6 of 8 bytes are held")
-		assert.Equal(t, http.StatusNoContent, post(h, strings.NewReader("ab")).Code, "2 more fit")
+		assert.Equal(t, http.StatusServiceUnavailable, post(h, bytes.NewReader(make([]byte, chunk+1))).Code, "2 of 3 chunks are held")
+		assert.Equal(t, http.StatusNoContent, post(h, strings.NewReader("ab")).Code, "1 more fits")
 		assert.Equal(t, http.StatusNoContent, serve(h).Code, "a request without a body needs none")
 
 		require.NoError(t, send.Close())
 		assert.Equal(t, http.StatusNoContent, <-done)
-		assert.Equal(t, http.StatusNoContent, post(h, strings.NewReader("12345678")).Code, "the shares are back")
+		assert.Equal(t, http.StatusNoContent, post(h, bytes.NewReader(make([]byte, 3*chunk))).Code, "the shares are back")
 	})
 }
 
