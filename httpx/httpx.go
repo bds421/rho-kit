@@ -318,6 +318,7 @@ func NewServer(addr string, handler http.Handler, opts ...ServerOption) *http.Se
 			srv.Protocols.SetHTTP1(true)
 			srv.Protocols.SetHTTP2(true)
 		}
+		srv.TLSConfig = offerProtocols(srv.TLSConfig, srv.Protocols)
 		var config http.HTTP2Config
 		if srv.HTTP2 != nil {
 			config = *srv.HTTP2
@@ -540,4 +541,37 @@ func httpStatusToCode(status int) string {
 		return s
 	}
 	return "INTERNAL"
+}
+
+// offerProtocols makes a config that answers each handshake with its own
+// config (GetConfigForClient, as a reloading certificate source does)
+// offer the server's protocols. net/http adds them to NextProtos of its
+// own copy of the server's config only, which such a handshake never
+// sees: without this the server negotiates no protocol and every client
+// falls back to HTTP/1.1, one request per connection. A config that names
+// its protocols itself is left as it is.
+func offerProtocols(cfg *tls.Config, protocols *http.Protocols) *tls.Config {
+	if cfg.GetConfigForClient == nil || len(cfg.NextProtos) > 0 {
+		return cfg
+	}
+	var offered []string
+	if protocols.HTTP2() {
+		offered = append(offered, "h2")
+	}
+	if protocols.HTTP1() {
+		offered = append(offered, "http/1.1")
+	}
+	cfg = cfg.Clone()
+	perHandshake := cfg.GetConfigForClient
+	cfg.NextProtos = offered
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		handshake, err := perHandshake(hello)
+		if err != nil || handshake == nil || len(handshake.NextProtos) > 0 {
+			return handshake, err
+		}
+		handshake = handshake.Clone()
+		handshake.NextProtos = offered
+		return handshake, nil
+	}
+	return cfg
 }

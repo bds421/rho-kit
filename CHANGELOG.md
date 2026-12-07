@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.82.1 — 2026-12-07
+
+### httpx
+
+- **fix: a server whose TLS config answers each handshake with its own
+  config speaks HTTP/2.** `NewServer` makes such a config (`GetConfigForClient`,
+  as `app/http.WithReloadingTLS` builds through
+  `netutil.ReloadingServerTLS`) offer the server's protocols, `h2` and
+  `http/1.1` by default. net/http adds them to its own copy of the
+  server's config only, which those handshakes never saw, so every client
+  fell back to HTTP/1.1 with one request per connection, and a proxy in
+  front needed a connection per request in flight. A config that names
+  its `NextProtos` itself keeps them.
+
 ## v2.82.0 — 2026-12-07
 
 ### infra/sqldb/pgx
