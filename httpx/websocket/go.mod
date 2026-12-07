@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/bds421/rho-kit/core/v2 v2.87.0
 	github.com/bds421/rho-kit/observability/v2 v2.87.0
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 )
