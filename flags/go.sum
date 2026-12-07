@@ -1,5 +1,5 @@
-github.com/bds421/rho-kit/core/v2 v2.84.0 h1:WadDCUEpvVFrhsQABdafswTPU41EF7CZAyw39wE5RyY=
-github.com/bds421/rho-kit/core/v2 v2.84.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/core/v2 v2.85.0 h1:qj8VX4IqGxr70xito8gMjG9UMfajSfBgGLOYCSR5aiY=
+github.com/bds421/rho-kit/core/v2 v2.85.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/open-feature/go-sdk v1.20.0 h1:cQV15LaPAQi1bLEoR2KHlzVxm6UuEqrohJ7qXVq+ZAk=
