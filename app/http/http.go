@@ -367,9 +367,9 @@ func (m *httpModule) PublicMiddleware() []app.PhasedMiddleware {
 	}
 	stacked := stack.Resolve(m.cfg.stackOpts...)
 	if stacked.BodyIdle <= 0 || stacked.BodyMinRate <= 0 {
-		// The limit reads bodies before a slot, and the rest of a larger
-		// one while it holds it: without a deadline and a minimum rate, a
-		// client could trickle either for the server's ReadTimeout.
+		// The limit reads bodies before a slot: without a deadline and a
+		// minimum rate, a client could trickle one for the server's
+		// ReadTimeout and hold its share of the body budget all along.
 		panic("app/http: WithInFlightLimit needs stack.WithBodyDeadline with a minimum rate")
 	}
 	out := make([]app.PhasedMiddleware, 0, len(m.cfg.inFlight))

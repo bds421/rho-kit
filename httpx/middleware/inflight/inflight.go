@@ -95,7 +95,10 @@ func WithMaxBody(n int64) Option {
 // 4 KiB, and a chunk counts once bytes arrived for it, so the budget is
 // the memory the bodies take. A request holds its chunks until its handler
 // returns; one that finds the budget spent is refused with 503 and
-// Retry-After. Panics if n is not positive.
+// Retry-After. The budget is shared before anyone is signed in, so
+// clients that hold large bodies open can spend it; size it to at least
+// the rate limit's allowance per second times the maximum body times how
+// long a body is held (docs/ai/http.md). Panics if n is not positive.
 func WithBodyBudget(n int64) Option {
 	if n <= 0 {
 		panic("middleware/inflight: WithBodyBudget requires n > 0")

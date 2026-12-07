@@ -11,7 +11,7 @@ import (
 type ordinaryKey struct{}
 
 // budgetKey holds an ordinary request's body under its deadline, for
-// RestartBodyDeadline, which finds it whatever wraps the body since.
+// HasBodyDeadline, which finds it whatever wraps the body since.
 type budgetKey struct{}
 
 // IsOrdinary reports whether [Default] runs r as an ordinary request:
@@ -82,7 +82,10 @@ func (cfg *Config) ordinary(next http.Handler) http.Handler {
 // bodyEnd is how long a body may take in all, counted from when the stack
 // starts the request (after its headers): the request's timeout, but no
 // longer than the server's ReadTimeout, which bounded it before the
-// budget moved the deadline; defaultBodyEnd when neither is set.
+// budget moved the deadline; defaultBodyEnd when neither is set. That
+// fallback is reached only through a raw server option without a
+// ReadTimeout; on HTTP/1.1 it then also ends a handler that runs that long
+// after reading its body, as ReadTimeout would.
 func bodyEnd(r *http.Request, request time.Duration) time.Duration {
 	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.ReadTimeout > 0 {
 		if request <= 0 || srv.ReadTimeout < request {

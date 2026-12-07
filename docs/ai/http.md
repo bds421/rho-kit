@@ -400,7 +400,7 @@ slots := bulkhead.New("api", 256,
     bulkhead.WithMaxQueue(256),                      // and no more than this many
     bulkhead.WithMetrics(bulkhead.NewMetrics()))
 apphttp.Module(
-    apphttp.WithStackOptions(stack.WithBodyDeadline(5*time.Second, 64<<10)),
+    apphttp.WithStackOptions(stack.WithBodyDeadline(2*time.Second, 256<<10)),
     apphttp.WithInFlightLimit(slots, inflight.WithErrorWriter(writeProblem)))
 ```
 
@@ -412,8 +412,9 @@ A slot bounds work, not a client's pace:
   sends its body slowly holds none, and a request never reads its body while it
   holds one. A body over `inflight.WithMaxBody` (1 MiB; set it to the largest
   ordinary body) is answered 413, one that fails to arrive 408, both without a
-  slot. Only bytes that arrived count against `inflight.WithBodyBudget` (64 MiB
-  for all requests together); past it a request is refused.
+  slot. The body is held in 4 KiB chunks, charged against
+  `inflight.WithBodyBudget` (64 MiB for all requests together) once bytes arrived
+  for them; past it a request with a body is refused with 503.
 - `stack.WithBodyDeadline`, which the limit requires with a minimum rate, bounds
   how slowly a body may come: each read waits at most the idle time, all reads
   together idle + bytes/minRate, never past the request timeout or the server's
@@ -423,6 +424,16 @@ A slot bounds work, not a client's pace:
   keep no slot, so one client holding long requests cannot starve the short
   ones. Exempt other long requests with `inflight.WithExempt`, or give them a
   second `WithInFlightLimit` of their own.
+- The budget is shared, and nobody is signed in before the body is read: clients
+  that send large bodies and then hold them open can spend it, and every request
+  with a body (signed-in ones too) is refused until they stop. Size it so the
+  rate limit makes that expensive: a body is held about
+  min(idle + maxBody/minRate, timeout, `ReadTimeout`), and the budget should be
+  at least the rate limit's allowance per second, summed over clients, times
+  maxBody times that hold. A short idle and a high minimum rate keep the hold at
+  a few seconds (2 s and 256 KiB/s hold a 1 MiB body about 6 s).
+- Time spent reading the body counts toward the request timeout, so the
+  bulkhead's wait must stay below it (`WithInFlightLimit` panics otherwise).
 
 A slot is held until the handler returns. Metrics: `bulkhead_in_flight{name}`
 and `bulkhead_acquisitions_total{name,outcome="full"}` (refused). Without the
