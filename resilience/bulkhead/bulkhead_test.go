@@ -6,8 +6,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -206,4 +209,68 @@ func TestExecuteCtx_PreCancelledCtxDoesNotAcquire(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.False(t, called, "fn must not run when ctx is already cancelled")
 	assert.Equal(t, 0, b.InFlight())
+}
+
+func TestAcquire_ReleaseFreesSlotOnce(t *testing.T) {
+	b := New("test", 1)
+	release, err := b.Acquire(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, b.InFlight())
+	_, err = b.Acquire(context.Background())
+	require.ErrorIs(t, err, ErrBulkheadFull)
+
+	release()
+	release()
+	assert.Equal(t, 0, b.InFlight(), "a second release must not free a slot it no longer holds")
+	again, err := b.Acquire(context.Background())
+	require.NoError(t, err)
+	again()
+}
+
+func TestAcquire_MaxQueueRejectsBeyondTheWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := New("test", 1, WithMaxQueueWait(time.Second), WithMaxQueue(1))
+		hold, err := b.Acquire(context.Background())
+		require.NoError(t, err)
+
+		waited := make(chan error, 1)
+		go func() {
+			release, err := b.Acquire(context.Background())
+			if err == nil {
+				release()
+			}
+			waited <- err
+		}()
+		synctest.Wait()
+
+		_, err = b.Acquire(context.Background())
+		require.ErrorIs(t, err, ErrBulkheadFull, "the queue holds one waiter; the next is refused at once")
+
+		hold()
+		require.NoError(t, <-waited, "the waiter takes the freed slot")
+	})
+}
+
+func TestAcquire_WaitEndsAfterMaxQueueWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := New("test", 1, WithMaxQueueWait(250*time.Millisecond))
+		hold, err := b.Acquire(context.Background())
+		require.NoError(t, err)
+		defer hold()
+
+		start := time.Now()
+		_, err = b.Acquire(context.Background())
+		require.ErrorIs(t, err, ErrBulkheadFull)
+		assert.Equal(t, 250*time.Millisecond, time.Since(start))
+	})
+}
+
+func TestMetrics_InFlightGauge(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	b := New("gauge", 2, WithMetrics(NewMetrics(WithRegisterer(reg))))
+	release, err := b.Acquire(context.Background())
+	require.NoError(t, err)
+	assert.InDelta(t, 1, testutil.ToFloat64(b.metrics.inFlight.WithLabelValues("gauge")), 0)
+	release()
+	assert.InDelta(t, 0, testutil.ToFloat64(b.metrics.inFlight.WithLabelValues("gauge")), 0)
 }

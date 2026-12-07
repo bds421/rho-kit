@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.83.0 — 2026-12-07
+
+### httpx
+
+- **feat: `stack.WithInFlightLimit(slots)` bounds the requests a server
+  works on at once.** A request waits for a slot of the bulkhead at most
+  its `MaxQueueWait`, and is refused with 503 and `Retry-After` (1 s,
+  `inflight.WithRetryAfter`) when none frees, so a server past its
+  capacity sheds load instead of piling up requests and goroutines. Only
+  requests under the buffering timeout count: WebSocket upgrades on
+  `WithWebSocketPaths`, reads under `WithStaticPaths` and
+  `WithStreamingRoutes` hold no slot, so long requests cannot starve
+  short ones. The slot is held until the handler returns, also after the
+  timeout answered. A bulkhead that waits must cap its waiters
+  (`WithMaxQueue`) and wait less than the stack's timeout, or
+  construction panics; a client that leaves while it waits gets no
+  answer. `inflight.WithErrorWriter` writes the 503 in the service's
+  error format. The middleware alone is
+  `httpx/middleware/inflight.Middleware`.
+
+### resilience/bulkhead
+
+- **feat: `Acquire(ctx)` takes a slot and returns its release func**, for
+  work that is not a func returning an error; `ExecuteCtx` uses it.
+- **feat: `WithMaxQueue(n)` caps how many callers wait at once**; one more
+  is refused with `ErrBulkheadFull` without waiting.
+- **feat: the gauge `bulkhead_in_flight{name}`** shows the slots held
+  (`WithMetrics`). `MaxQueueWait()` and `MaxQueue()` return the settings.
+
 ## v2.82.1 — 2026-12-07
 
 ### httpx

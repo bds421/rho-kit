@@ -12,6 +12,7 @@ import (
 	mwauditlog "github.com/bds421/rho-kit/httpx/v2/middleware/auditlog"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/compress"
 	mwcorrelationid "github.com/bds421/rho-kit/httpx/v2/middleware/correlationid"
+	"github.com/bds421/rho-kit/httpx/v2/middleware/inflight"
 	mwlogging "github.com/bds421/rho-kit/httpx/v2/middleware/logging"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/maxbody"
 	mwmetrics "github.com/bds421/rho-kit/httpx/v2/middleware/metrics"
@@ -21,6 +22,7 @@ import (
 	mwtimeout "github.com/bds421/rho-kit/httpx/v2/middleware/timeout"
 	mwtracing "github.com/bds421/rho-kit/httpx/v2/middleware/tracing"
 	"github.com/bds421/rho-kit/observability/v2/auditlog"
+	"github.com/bds421/rho-kit/resilience/v2/bulkhead"
 )
 
 // Config controls the default middleware stack.
@@ -64,8 +66,12 @@ type Config struct {
 	// StreamingRoutes get their own deadlines instead of the timeout
 	// middleware; set with [WithStreamingRoutes].
 	StreamingRoutes []StreamingRoute
-	FrameOption     secheaders.FrameOption
-	RecoverMetrics  *mwrecover.Metrics
+	// InFlight bounds the requests under the buffering timeout that run at
+	// once, with InFlightSlots' wait; set with [WithInFlightLimit].
+	InFlight       func(http.Handler) http.Handler
+	InFlightSlots  *bulkhead.Bulkhead
+	FrameOption    secheaders.FrameOption
+	RecoverMetrics *mwrecover.Metrics
 	// SecHeadersOptions forwards arbitrary options to [secheaders.New]
 	// (audit FR-018). Use this to wire trusted-proxy CIDRs, force
 	// HSTS, or any other secheaders option that the stack does not
@@ -106,7 +112,7 @@ type Config struct {
 type Option func(*Config)
 
 // Default builds the recommended middleware chain:
-// recover -> outer -> security headers -> metrics -> request ID -> correlation ID -> tracing -> logging -> timeout -> request logger -> maxbody(opt) -> compress(opt) -> inner -> auditlog -> handler.
+// recover -> outer -> security headers -> metrics -> request ID -> correlation ID -> tracing -> logging -> timeout -> in-flight limit(opt) -> request logger -> maxbody(opt) -> compress(opt) -> inner -> auditlog -> handler.
 //
 // Request-body size is NOT limited by default (net/http has no body cap).
 // Use [WithMaxBody] for any route that reads the full body so a single large
@@ -160,6 +166,9 @@ func Default(handler http.Handler, logger *slog.Logger, opts ...Option) http.Han
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if s := cfg.InFlightSlots; s != nil && cfg.EnableTimeout && cfg.Timeout > 0 && s.MaxQueueWait() >= cfg.Timeout {
+		panic("stack: the in-flight limit's wait must be shorter than the timeout")
 	}
 
 	h := cfg.handlerLayers(handler)
@@ -244,7 +253,7 @@ func (cfg *Config) requestLayers(h http.Handler) http.Handler {
 	if cfg.EnableReqLogger {
 		h = mwlogging.WithRequestLogger(cfg.Logger, cfg.LogAttrs...)(h)
 	}
-	if (cfg.EnableTimeout && cfg.Timeout > 0) || len(cfg.StreamingRoutes) > 0 {
+	if (cfg.EnableTimeout && cfg.Timeout > 0) || len(cfg.StreamingRoutes) > 0 || cfg.InFlight != nil {
 		h = cfg.timeoutExcept(h)
 	}
 	if cfg.EnableLogging {
@@ -535,14 +544,36 @@ func WithStaticPaths(prefixes ...string) Option {
 	return func(cfg *Config) { cfg.StaticPaths = append(cfg.StaticPaths, cloned...) }
 }
 
-// timeoutExcept runs next under the buffering timeout, except WebSocket
-// upgrades on WebSocketPaths and reads under StaticPaths (unbounded) and
-// StreamingRoutes (their own deadlines). Without the timeout, only the
-// streaming routes are bounded here.
+// WithInFlightLimit bounds how many ordinary requests run at once with
+// [inflight.Middleware] on slots: a request waits for a free slot at most
+// the bulkhead's MaxQueueWait, then is refused with 503 and Retry-After.
+// Only the requests under the buffering timeout count; WebSocket
+// upgrades on [WithWebSocketPaths], reads under [WithStaticPaths] and
+// [WithStreamingRoutes] do not, so long-lived requests cannot take the
+// slots of short ones. The wait counts against the request's timeout and
+// must be shorter, or [Default] panics: the timeout's answer would hide
+// the refusal. A slot is held until the handler returns, also after the
+// timeout answered, so the limit bounds the work that runs; a refused
+// request still costs the timeout's goroutine and buffer. Size slots to
+// what the server and its database serve at once; [bulkhead.WithMetrics]
+// exports the requests in flight and the ones refused. Panics as
+// [inflight.Middleware] does.
+func WithInFlightLimit(slots *bulkhead.Bulkhead, opts ...inflight.Option) Option {
+	limit := inflight.Middleware(slots, opts...)
+	return func(cfg *Config) { cfg.InFlight, cfg.InFlightSlots = limit, slots }
+}
+
+// timeoutExcept runs next under the in-flight limit and the buffering
+// timeout, except WebSocket upgrades on WebSocketPaths and reads under
+// StaticPaths (unbounded) and StreamingRoutes (their own deadlines).
+// Without the timeout, only the streaming routes are bounded here.
 func (cfg *Config) timeoutExcept(next http.Handler) http.Handler {
 	limited := next
+	if cfg.InFlight != nil {
+		limited = cfg.InFlight(limited)
+	}
 	if cfg.EnableTimeout && cfg.Timeout > 0 {
-		limited = mwtimeout.Timeout(cfg.Timeout)(next)
+		limited = mwtimeout.Timeout(cfg.Timeout)(limited)
 	}
 	webSocketPaths, staticPaths := cfg.WebSocketPaths, cfg.StaticPaths
 	streaming := newStreamingMatcher(cfg.StreamingRoutes)

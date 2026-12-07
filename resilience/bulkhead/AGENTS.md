@@ -17,6 +17,9 @@
   `grpcx/interceptor.MaxConcurrentStreamsServer` /
   `httpx/websocket.WithMaxConnections` already cap inbound
   concurrency at the server boundary.
+- **Inbound HTTP requests in flight:** `httpx/middleware/inflight`
+  (through `stack.WithInFlightLimit`) runs a bulkhead per request
+  and answers 503 with Retry-After when it is full.
 - **Per-tenant rate limit, not per-downstream concurrency:**
   `httpx/middleware/ratelimit` (sliding window) or
   `data/ratelimit/redis` (distributed GCRA).
@@ -30,7 +33,11 @@
   Prometheus label (validated at construction). `max` must be
   positive. Apply `WithMaxQueueWait(d)` to allow callers to
   wait up to `d` when full; default is immediate rejection
-  with `ErrBulkheadFull`.
+  with `ErrBulkheadFull`. `WithMaxQueue(n)` caps how many wait at
+  once; one more is rejected at once.
+- `Acquire(ctx)` — Take a slot and get its release func, for work
+  that is not a func returning an error (an HTTP handler:
+  `httpx/middleware/inflight`).
 - `ExecuteCtx(ctx, fn)` — Acquire a slot, run fn, release.
   Returns `ErrBulkheadFull` on full + wait timeout, ctx error
   on caller cancel. Panicking fns release the slot then
@@ -38,7 +45,7 @@
 - `InFlight()` / `Capacity()` — Observability accessors.
 - `WithMetrics(m)` — Wire `bulkhead_acquisitions_total` +
   `bulkhead_acquire_duration_seconds` metrics keyed by name and
-  outcome.
+  outcome, and the gauge `bulkhead_in_flight{name}`.
 
 ## Common mistakes
 
@@ -63,7 +70,8 @@
 
 - Metrics: `bulkhead_acquisitions_total{name,outcome}` (counter,
   outcome ∈ acquired / full / ctx_cancelled / error),
-  `bulkhead_acquire_duration_seconds{name,outcome}` (histogram).
+  `bulkhead_acquire_duration_seconds{name,outcome}` (histogram),
+  `bulkhead_in_flight{name}` (gauge, slots held).
 - The `name` label is validated as a static value via
   `promutil.ValidateStaticLabelValue` so a per-request name
   cannot inflate cardinality.

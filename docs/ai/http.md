@@ -1,6 +1,6 @@
 # HTTP — Server, Middleware, JSON Helpers
 
-Packages: `httpx`, `httpx/middleware/stack`, `httpx/middleware/auth`, `httpx/middleware/csrf`, `httpx/middleware/cors`, `httpx/middleware/ratelimit`, `httpx/middleware/budget`, `httpx/budget`, `httpx/middleware/logging`, `httpx/middleware/metrics`, `httpx/middleware/requestid`, `httpx/middleware/timeout`, `httpx/middleware/clientip`, `httpx/middleware/maxbody`, `httpx/middleware/idempotency`, `httpx/webapp`
+Packages: `httpx`, `httpx/middleware/stack`, `httpx/middleware/auth`, `httpx/middleware/csrf`, `httpx/middleware/cors`, `httpx/middleware/ratelimit`, `httpx/middleware/budget`, `httpx/budget`, `httpx/middleware/logging`, `httpx/middleware/metrics`, `httpx/middleware/requestid`, `httpx/middleware/timeout`, `httpx/middleware/clientip`, `httpx/middleware/maxbody`, `httpx/middleware/inflight`, `httpx/middleware/idempotency`, `httpx/webapp`
 
 Snippet status: Go blocks in this recipe are illustrative fragments unless
 explicitly introduced as generated or executable code. Buildable golden-path
@@ -383,6 +383,31 @@ cors.New(cors.WithAllowedOrigins("https://app.example.com"))
 // Client IP (proxy-aware, for rate limiting):
 ip := clientip.ClientIP(r) // trusts X-Real-IP, X-Forwarded-For from loopback peers only
 ```
+
+## Requests in Flight
+
+Rate limits bound how often each client calls, not how many requests the server
+holds when many call at once. `stack.WithInFlightLimit` bounds those: a request
+waits for one of the bulkhead's slots at most its `MaxQueueWait`, and is
+refused with 503 and `Retry-After` (1 s, `inflight.WithRetryAfter`) when none
+frees, so a server past its capacity sheds load instead of piling it up. A
+bulkhead that waits must cap its waiters (`WithMaxQueue`) and wait less than
+the stack's timeout:
+
+```go
+slots := bulkhead.New("api", 256,
+    bulkhead.WithMaxQueueWait(100*time.Millisecond), // a short burst waits
+    bulkhead.WithMaxQueue(256),                      // and no more than this many
+    bulkhead.WithMetrics(bulkhead.NewMetrics()))
+handler := stack.Default(mux, logger, stack.WithInFlightLimit(slots,
+    inflight.WithErrorWriter(writeProblem))) // the service's error format
+```
+
+Only requests under the buffering timeout count: WebSocket upgrades on
+`WithWebSocketPaths`, reads under `WithStaticPaths` and `WithStreamingRoutes`
+keep no slot, so one client holding long requests cannot starve the short
+ones. A slot is held until the handler returns. Metrics: `bulkhead_in_flight{name}`
+and `bulkhead_acquisitions_total{name,outcome="full"}` (refused).
 
 ## Uploads and Downloads (Streaming Routes)
 

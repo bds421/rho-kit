@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,9 +16,10 @@ import (
 	"github.com/bds421/rho-kit/observability/v2/promutil"
 )
 
-// ErrBulkheadFull is returned by [Bulkhead.ExecuteCtx] when the
-// bulkhead is full and the configured wait elapsed (or
-// MaxQueueWait is zero, meaning immediate rejection).
+// ErrBulkheadFull is returned by [Bulkhead.Acquire] and
+// [Bulkhead.ExecuteCtx] when the bulkhead is full and the configured
+// wait elapsed, MaxQueueWait is zero (immediate rejection), or as
+// many callers as [WithMaxQueue] allows already wait.
 var ErrBulkheadFull = errors.New("bulkhead: full")
 
 // Bulkhead is a counting semaphore bounding concurrent operations
@@ -27,7 +29,9 @@ type Bulkhead struct {
 	name      string
 	max       int64
 	current   atomic.Int64
+	waiting   atomic.Int64
 	maxWait   time.Duration
+	maxQueue  int64
 	semaphore chan struct{}
 	metrics   *Metrics
 	logger    *slog.Logger
@@ -44,9 +48,22 @@ func WithMaxQueueWait(d time.Duration) Option {
 	return func(b *Bulkhead) { b.maxWait = d }
 }
 
+// WithMaxQueue caps how many callers wait for a slot at once
+// ([WithMaxQueueWait]); a caller beyond them is rejected with
+// ErrBulkheadFull at once. Zero, the default, leaves the number of
+// waiters bounded only by the arrival rate times the wait. Panics if
+// n is negative.
+func WithMaxQueue(n int) Option {
+	if n < 0 {
+		panic("bulkhead: WithMaxQueue requires n >= 0")
+	}
+	return func(b *Bulkhead) { b.maxQueue = int64(n) }
+}
+
 // WithMetrics wires a constructed [*Metrics] into the bulkhead so
-// every Acquire / Release records into the named histogram +
-// counter. Pass nil to disable metrics (the default).
+// every Acquire / Release records into the named histogram,
+// counter and in-flight gauge. Pass nil to disable metrics (the
+// default).
 func WithMetrics(m *Metrics) Option {
 	return func(b *Bulkhead) { b.metrics = m }
 }
@@ -103,40 +120,60 @@ func (b *Bulkhead) InFlight() int { return int(b.current.Load()) }
 // Capacity returns the configured max concurrency.
 func (b *Bulkhead) Capacity() int { return int(b.max) }
 
-// ExecuteCtx invokes fn while holding one slot of the bulkhead.
-// Acquires before fn runs; releases after fn returns (panicking
-// fns are caught, the slot is released, and the panic is
-// re-raised so the caller's recover middleware can observe it).
+// MaxQueueWait returns the longest a caller waits for a slot
+// ([WithMaxQueueWait]); zero or less refuses at once.
+func (b *Bulkhead) MaxQueueWait() time.Duration { return b.maxWait }
+
+// MaxQueue returns how many callers may wait at once ([WithMaxQueue]);
+// zero is no cap.
+func (b *Bulkhead) MaxQueue() int { return int(b.maxQueue) }
+
+// Acquire takes one slot of the bulkhead, waiting as configured, and
+// returns the function that gives it back; call it exactly once,
+// typically deferred. Use it where the work is not a func returning
+// an error, such as an HTTP handler; [ExecuteCtx] wraps it.
 //
-// Returns ErrBulkheadFull when the bulkhead is full and either
-// the wait elapsed or MaxQueueWait is zero. Returns the caller's
-// ctx error when ctx is already cancelled or cancels before
-// acquisition. An already-cancelled ctx is rejected before the
-// semaphore is touched so a dead request never consumes a slot
-// (matches [circuitbreaker.CircuitBreaker.ExecuteCtx]).
-func (b *Bulkhead) ExecuteCtx(ctx context.Context, fn func(ctx context.Context) error) (retErr error) {
+// Returns ErrBulkheadFull when the bulkhead is full and the wait
+// elapsed, MaxQueueWait is zero or the queue is full
+// ([WithMaxQueue]). Returns the caller's ctx error when ctx is
+// already cancelled or cancels before acquisition. An
+// already-cancelled ctx is rejected before the semaphore is touched
+// so a dead request never consumes a slot.
+func (b *Bulkhead) Acquire(ctx context.Context) (release func(), err error) {
 	if ctx == nil {
-		return errors.New("bulkhead: ExecuteCtx requires a non-nil context")
-	}
-	if fn == nil {
-		return errors.New("bulkhead: ExecuteCtx requires a non-nil fn")
+		return nil, errors.New("bulkhead: Acquire requires a non-nil context")
 	}
 	// Reject cancelled contexts before acquiring a slot so doomed
 	// calls cannot steal capacity from live traffic.
 	if err := ctx.Err(); err != nil {
 		b.recordAcquire(0, outcomeCtx)
-		return err
+		return nil, err
 	}
-
 	start := time.Now()
 	if err := b.acquire(ctx); err != nil {
 		b.recordAcquire(time.Since(start), outcomeForErr(err))
-		return err
+		return nil, err
 	}
 	b.recordAcquire(time.Since(start), outcomeAcquired)
+	return sync.OnceFunc(b.release), nil
+}
+
+// ExecuteCtx invokes fn while holding one slot of the bulkhead.
+// Acquires before fn runs; releases after fn returns (panicking
+// fns are caught, the slot is released, and the panic is
+// re-raised so the caller's recover middleware can observe it).
+// It fails as [Bulkhead.Acquire] does.
+func (b *Bulkhead) ExecuteCtx(ctx context.Context, fn func(ctx context.Context) error) (retErr error) {
+	if fn == nil {
+		return errors.New("bulkhead: ExecuteCtx requires a non-nil fn")
+	}
+	release, err := b.Acquire(ctx)
+	if err != nil {
+		return err
+	}
 
 	defer func() {
-		b.release()
+		release()
 		if r := recover(); r != nil {
 			// Record before re-raising so the panic is observable even
 			// when the caller's recover-middleware suppresses output.
@@ -158,13 +195,13 @@ func (b *Bulkhead) ExecuteCtx(ctx context.Context, fn func(ctx context.Context) 
 
 // acquire grabs one slot or returns an error. Branches:
 //   - immediate take (semaphore had room).
-//   - immediate reject (MaxQueueWait == 0 and full).
+//   - immediate reject (MaxQueueWait == 0, or the queue is full).
 //   - wait up to MaxQueueWait (or ctx, whichever fires first).
 func (b *Bulkhead) acquire(ctx context.Context) error {
 	// Fast path: slot available immediately.
 	select {
 	case b.semaphore <- struct{}{}:
-		b.current.Add(1)
+		b.taken()
 		return nil
 	default:
 	}
@@ -173,18 +210,30 @@ func (b *Bulkhead) acquire(ctx context.Context) error {
 		// Caller asked for immediate rejection on full.
 		return fmt.Errorf("%w (cap=%d)", ErrBulkheadFull, b.max)
 	}
+	if n := b.waiting.Add(1); b.maxQueue > 0 && n > b.maxQueue {
+		b.waiting.Add(-1)
+		return fmt.Errorf("%w with %d waiting (cap=%d)", ErrBulkheadFull, b.maxQueue, b.max)
+	}
+	defer b.waiting.Add(-1)
 
 	timer := time.NewTimer(b.maxWait)
 	defer timer.Stop()
 
 	select {
 	case b.semaphore <- struct{}{}:
-		b.current.Add(1)
+		b.taken()
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
 		return fmt.Errorf("%w after %s wait (cap=%d)", ErrBulkheadFull, b.maxWait, b.max)
+	}
+}
+
+func (b *Bulkhead) taken() {
+	b.current.Add(1)
+	if b.metrics != nil {
+		b.metrics.inFlight.WithLabelValues(b.name).Inc()
 	}
 }
 
@@ -196,6 +245,9 @@ func (b *Bulkhead) release() {
 	// landed. The momentary undershoot (current < actual in-flight)
 	// is harmless because the semaphore is the authoritative cap.
 	b.current.Add(-1)
+	if b.metrics != nil {
+		b.metrics.inFlight.WithLabelValues(b.name).Dec()
+	}
 	<-b.semaphore
 }
 
@@ -221,6 +273,7 @@ func outcomeForErr(err error) string {
 type Metrics struct {
 	acquisitions    *prometheus.CounterVec
 	acquireDuration *prometheus.HistogramVec
+	inFlight        *prometheus.GaugeVec
 }
 
 // MetricsOption configures [NewMetrics].
@@ -266,9 +319,15 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Help:      "Time spent acquiring a bulkhead slot, by name and outcome.",
 			Buckets:   []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5},
 		}, []string{"name", "outcome"}),
+		inFlight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "bulkhead",
+			Name:      "in_flight",
+			Help:      "Slots of the bulkhead held right now, by name.",
+		}, []string{"name"}),
 	}
 	m.acquisitions = promutil.MustRegisterOrGet(cfg.registerer, m.acquisitions)
 	m.acquireDuration = promutil.MustRegisterOrGet(cfg.registerer, m.acquireDuration)
+	m.inFlight = promutil.MustRegisterOrGet(cfg.registerer, m.inFlight)
 	return m
 }
 
