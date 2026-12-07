@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### realtime/centrifuge
+
+- **feat: `ErrUnavailable` marks a policy or authorizer error as a decision
+  that could not be made, not a refusal.** Every error of a connect or
+  refresh policy or a channel authorizer was permission denied, which SDKs
+  never retry: one failed lookup (a busy database at a token refresh)
+  ended a browser's realtime until the page was reloaded. An error that
+  wraps `ErrUnavailable` now gets the temporary internal error (100), on
+  which the client reconnects, refreshes or subscribes again after its
+  backoff; any other error still refuses for good.
+
 ## v2.85.0 — 2026-12-07
 
 ### httpx

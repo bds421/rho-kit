@@ -38,6 +38,12 @@ getToken and retries. Other invalid tokens get the terminal DisconnectInvalidTok
 unavailable key sets the temporary DisconnectServerError; raw callback errors are
 not returned to clients.
 
+A policy or authorizer error is a terminal permission denied, which SDKs never
+retry. One that is no refusal (a store or service that did not answer) wraps
+ErrUnavailable: fmt.Errorf("%w: %w", centrifuge.ErrUnavailable, err). The client
+then gets the temporary internal error (100) and reconnects, refreshes or
+subscribes again after its backoff, so one failed lookup does not end its realtime.
+
 WithConnectObserver/WithDisconnectObserver run after kit authz/metrics wiring.
 Their Connection view exposes ID/UserID/Context/Send/Disconnect, no callback
 replacement methods. Callbacks must be concurrency-safe. Register/revoke clients

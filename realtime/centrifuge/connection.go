@@ -177,7 +177,7 @@ func (n *Node) refresh(client *cfg.Client, event cfg.RefreshEvent, cb cfg.Refres
 	claimsCopy.Permissions = slices.Clone(claims.Permissions)
 	policy, err := n.refreshPolicy(client.Context(), Connection{client: client}, event, claimsCopy)
 	if err != nil {
-		cb(cfg.RefreshReply{}, cfg.DisconnectPermissionDenied)
+		cb(cfg.RefreshReply{}, n.refusal(client.Context(), "refresh", err, cfg.DisconnectPermissionDenied))
 		return
 	}
 	expiry, err := boundedPolicyExpiry(client.Context(), claims.ExpiresAt, policy, time.Now())
