@@ -3,6 +3,7 @@ package stack
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -59,30 +60,28 @@ func (cfg *Config) ordinary(next http.Handler) http.Handler {
 	}
 	idle, minRate := cfg.BodyIdle, cfg.BodyMinRate
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), ordinaryKey{}, true))
+		ctx := context.WithValue(r.Context(), ordinaryKey{}, true)
 		if idle <= 0 || r.Body == nil || r.Body == http.NoBody {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		rc := http.NewResponseController(w)
-		body := &budgetBody{ReadCloser: r.Body, budget: &transferBudget{
-			idle: idle, minRate: minRate, end: time.Now().Add(bodyEnd(r, request)), set: rc.SetReadDeadline, now: time.Now,
+		guard := &deadlineGuard{set: http.NewResponseController(w).SetReadDeadline}
+		body := &budgetBody{ReadCloser: r.Body, guard: guard, budget: &transferBudget{
+			idle: idle, minRate: minRate, end: time.Now().Add(bodyEnd(r, request)), set: guard.Set, now: time.Now,
 		}}
+		r = r.WithContext(context.WithValue(ctx, budgetKey{}, body))
 		r.Body = body
-		r = r.WithContext(context.WithValue(r.Context(), budgetKey{}, body))
 		// What net/http still reads after the handler (the drain of an
 		// unread body) waits at most idle, as after a streaming route; a
 		// handler the timeout left behind reads no more.
-		defer func() {
-			body.ended.Store(true)
-			_ = rc.SetReadDeadline(time.Now().Add(idle))
-		}()
+		defer func() { guard.End(time.Now().Add(idle)) }()
 		next.ServeHTTP(w, r)
 	})
 }
 
-// bodyEnd is how long a body may take in all: the request's timeout, but
-// never past the server's ReadTimeout, which bounded it before the
+// bodyEnd is how long a body may take in all, counted from when the stack
+// starts the request (after its headers): the request's timeout, but no
+// longer than the server's ReadTimeout, which bounded it before the
 // budget moved the deadline; defaultBodyEnd when neither is set.
 func bodyEnd(r *http.Request, request time.Duration) time.Duration {
 	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.ReadTimeout > 0 {
@@ -96,19 +95,47 @@ func bodyEnd(r *http.Request, request time.Duration) time.Duration {
 	return request
 }
 
-// RestartBodyDeadline starts r's body deadline ([WithBodyDeadline]) over,
-// as if nothing had been read, and reports whether r has one: the bytes
-// read so far earn the rest of the body no time at the minimum rate.
-// Middleware that reads the first bytes of a body before it takes a
-// resource (an in-flight slot) calls it, so the rest must come at the
-// minimum rate while the request holds the resource. The deadline is
-// found through r's context, so a body wrapped since (a size limit) does
-// not hide it. Call it from the goroutine that reads the body.
-func RestartBodyDeadline(r *http.Request) bool {
-	body, ok := r.Context().Value(budgetKey{}).(*budgetBody)
-	if !ok {
-		return false
+// HasBodyDeadline reports whether r's body is under the body deadline
+// ([WithBodyDeadline]). It looks through r's context, so a body wrapped
+// since (a size limit) does not hide it. Middleware that reads a body
+// before it takes a resource checks it, so it never waits on a body
+// nothing bounds.
+func HasBodyDeadline(r *http.Request) bool {
+	_, ok := r.Context().Value(budgetKey{}).(*budgetBody)
+	return ok
+}
+
+// deadlineGuard sets an ordinary body's read deadline until the stack's
+// handler returned. A handler the timeout left behind may still read;
+// after the end, its reads fail and set no deadline, which on HTTP/1.1
+// would land on the connection's next request and on HTTP/2 would touch
+// a stream net/http has already let go.
+type deadlineGuard struct {
+	mu    sync.Mutex
+	ended bool
+	set   func(time.Time) error
+}
+
+func (g *deadlineGuard) Set(t time.Time) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ended {
+		return http.ErrBodyReadAfterClose
 	}
-	body.budget.moved, body.budget.spent = 0, 0
-	return true
+	return g.set(t)
+}
+
+// End sets the last deadline, for what net/http still reads after the
+// handler, and stops every later change.
+func (g *deadlineGuard) End(t time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ended = true
+	_ = g.set(t)
+}
+
+func (g *deadlineGuard) isEnded() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ended
 }

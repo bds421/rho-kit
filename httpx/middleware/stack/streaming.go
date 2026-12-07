@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sync/atomic"
 	"time"
 )
 
@@ -210,14 +209,13 @@ func atRate(n, rate int64) time.Duration {
 type budgetBody struct {
 	io.ReadCloser
 	budget *transferBudget
-	// ended is set once the stack's handler returned: a read by a handler
-	// the timeout left behind must not set the deadline of the
-	// connection's next request.
-	ended atomic.Bool
+	// guard, for an ordinary request's body, ends its reads and deadline
+	// changes once the stack's handler returned.
+	guard *deadlineGuard
 }
 
 func (b *budgetBody) Read(p []byte) (int, error) {
-	if b.ended.Load() {
+	if b.guard != nil && b.guard.isEnded() {
 		return 0, http.ErrBodyReadAfterClose
 	}
 	start, err := b.budget.arm()

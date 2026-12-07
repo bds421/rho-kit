@@ -2,11 +2,11 @@ package inflight_test
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -133,7 +133,8 @@ func TestMiddleware_PanicsOnMisconfiguration(t *testing.T) {
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1, bulkhead.WithMaxQueueWait(time.Second))) }, "waiters without a cap")
 	assert.Panics(t, func() { inflight.WithErrorWriter(nil) })
 	assert.Panics(t, func() { inflight.WithExempt(nil) })
-	assert.Panics(t, func() { inflight.WithPrefetch(-1) })
+	assert.Panics(t, func() { inflight.WithMaxBody(0) })
+	assert.Panics(t, func() { inflight.WithBodyBudget(0) })
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1), nil) })
 }
 
@@ -152,24 +153,31 @@ func TestMiddleware_DeadlineWhileItWaitsIsRefused(t *testing.T) {
 	})
 }
 
-func TestMiddleware_TricklingBodyHoldsNoSlot(t *testing.T) {
+// stacked serves h inside the stack with a body deadline, as the
+// middleware requires for a request with a body.
+func stacked(h http.Handler) http.Handler {
+	return stack.Default(h, slog.New(slog.DiscardHandler), stack.WithoutMetrics(), stack.WithBodyDeadline(time.Minute, 1))
+}
+
+func post(h http.Handler, body io.Reader) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", body))
+	return rec
+}
+
+func TestMiddleware_SlowBodyHoldsNoSlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slots := bulkhead.New("api", 1)
 		var got []string
-		h := inflight.Middleware(slots)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := stacked(inflight.Middleware(slots)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, _ := io.ReadAll(r.Body)
 			got = append(got, string(b))
 			w.WriteHeader(http.StatusNoContent)
-		}))
+		})))
 
 		body, send := io.Pipe()
-		slow := httptest.NewRequest(http.MethodPost, "/", body)
 		slowDone := make(chan int)
-		go func() {
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, slow)
-			slowDone <- rec.Code
-		}()
+		go func() { slowDone <- post(h, body).Code }()
 		go func() { _, _ = send.Write([]byte("first ")) }()
 		synctest.Wait()
 		assert.Equal(t, 0, slots.InFlight(), "a body still arriving holds no slot")
@@ -185,46 +193,74 @@ func TestMiddleware_TricklingBodyHoldsNoSlot(t *testing.T) {
 	})
 }
 
-func TestMiddleware_PrefetchHandsTheWholeBodyOn(t *testing.T) {
-	long := strings.Repeat("x", 100)
-	for _, tc := range []struct {
-		name     string
-		prefetch int64
-		body     string
-	}{
-		{"shorter than the prefetch", 1 << 10, "short"},
-		{"longer than the prefetch", 10, long},
-		{"exactly the prefetch", 100, long},
-		{"no prefetch", 0, long},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestMiddleware_TheWholeBodyReachesTheHandler(t *testing.T) {
+	long := strings.Repeat("x", 10<<10) // several reads
+	for name, body := range map[string]string{"short": "short", "long": long} {
+		t.Run(name, func(t *testing.T) {
 			var got string
-			// The stack gives the body the deadline a body beyond the
-			// prefetch needs.
-			h := stack.Default(inflight.Middleware(bulkhead.New("api", 1), inflight.WithPrefetch(tc.prefetch))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := stacked(inflight.Middleware(bulkhead.New("api", 1), inflight.WithMaxBody(int64(len(long))))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
 				require.NoError(t, r.Body.Close())
 				got = string(b)
 				w.WriteHeader(http.StatusNoContent)
-			})), slog.New(slog.DiscardHandler), stack.WithoutMetrics(), stack.WithBodyDeadline(time.Second, 1))
-			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body)))
-			assert.Equal(t, tc.body, got)
+			})))
+			assert.Equal(t, http.StatusNoContent, post(h, strings.NewReader(body)).Code)
+			assert.Equal(t, body, got)
 		})
 	}
 }
 
-func TestMiddleware_PrefetchKeepsTheReadError(t *testing.T) {
-	var got string
-	var readErr error
-	h := inflight.Middleware(bulkhead.New("api", 1))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		b, err := io.ReadAll(r.Body)
-		got, readErr = string(b), err
+// A body the middleware cannot take is answered without a slot and
+// without the handler.
+func TestMiddleware_ABodyItCannotTakeIsAnswered(t *testing.T) {
+	slots := bulkhead.New("api", 1)
+	hold, err := slots.Acquire(context.Background())
+	require.NoError(t, err)
+	defer hold()
+	limited := inflight.Middleware(slots, inflight.WithMaxBody(8))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the handler runs")
 	}))
-	tooLarge := errors.New("body too large")
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", io.MultiReader(strings.NewReader("part"), iotest.ErrReader(tooLarge))))
-	assert.Equal(t, "part", got)
-	assert.ErrorIs(t, readErr, tooLarge, "the handler answers the error the body ended with")
+	for _, tc := range []struct {
+		name string
+		h    http.Handler
+		body io.Reader
+		want int
+	}{
+		{"over the maximum", stacked(limited), strings.NewReader("123456789"), http.StatusRequestEntityTooLarge},
+		{"over the stack's body limit", stack.Default(limited, slog.New(slog.DiscardHandler), stack.WithoutMetrics(),
+			stack.WithBodyDeadline(time.Minute, 1), stack.WithMaxBody(4)), strings.NewReader("12345"), http.StatusRequestEntityTooLarge},
+		{"a body that fails", stacked(limited), io.MultiReader(strings.NewReader("12"), iotest.ErrReader(os.ErrDeadlineExceeded)), http.StatusRequestTimeout},
+		{"no body deadline", limited, strings.NewReader("12"), http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, post(tc.h, tc.body).Code)
+		})
+	}
+}
+
+// Requests together hold at most the body budget before their slot: one
+// that finds it spent is refused, and a request gives its share back.
+func TestMiddleware_BodyBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := stacked(inflight.Middleware(bulkhead.New("api", 4), inflight.WithBodyBudget(8))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+		})))
+		body, send := io.Pipe()
+		done := make(chan int)
+		go func() { done <- post(h, body).Code }()
+		go func() { _, _ = send.Write([]byte("123456")) }()
+		synctest.Wait()
+
+		assert.Equal(t, http.StatusServiceUnavailable, post(h, strings.NewReader("abc")).Code, "6 of 8 bytes are held")
+		assert.Equal(t, http.StatusNoContent, post(h, strings.NewReader("ab")).Code, "2 more fit")
+		assert.Equal(t, http.StatusNoContent, serve(h).Code, "a request without a body needs none")
+
+		require.NoError(t, send.Close())
+		assert.Equal(t, http.StatusNoContent, <-done)
+		assert.Equal(t, http.StatusNoContent, post(h, strings.NewReader("12345678")).Code, "the shares are back")
+	})
 }
 
 func TestMiddleware_ExemptRequestsTakeNoSlot(t *testing.T) {

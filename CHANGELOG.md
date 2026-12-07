@@ -12,22 +12,20 @@
   - The limit runs at the new phase `app.PhaseInFlight`, between the rate
     limit and the signed-request check, so a client over its limit is
     refused before it waits for a slot.
-  - It reads the body before the request takes a slot
-    (`inflight.WithPrefetch`, 64 KiB by default), so a client that sends
-    its body slowly holds none. The buffer grows as bytes arrive, never
-    on the announced Content-Length, and all requests together hold at
-    most `inflight.WithPrefetchBudget` (64 MiB) before their slot; past it
-    a request is refused with 503. The rest of a larger body is read while
-    the request holds its slot, under the body deadline started over
-    (`stack.RestartBodyDeadline`, found through the request's context
-    whatever wraps the body); without a body deadline such a request is
-    refused.
+  - It reads the whole body before the request takes a slot, so a client
+    that sends its body slowly holds none, and a request never reads its
+    body while it holds one. A body over `inflight.WithMaxBody` (1 MiB by
+    default) is answered 413, one that fails to arrive 408, both without
+    a slot. Only bytes that arrived count against
+    `inflight.WithBodyBudget` (64 MiB for all requests together); a
+    request that finds it spent is refused with 503.
   - Only ordinary requests count (`stack.IsOrdinary`); `inflight.WithExempt`
     passes others, and a second `WithInFlightLimit` gives them a limit of
     their own.
   - The Builder panics when the wait is not shorter than the stack's
     timeout, the default stack is off, or no `stack.WithBodyDeadline` with
-    a minimum rate bounds the bodies.
+    a minimum rate bounds the bodies; the middleware refuses a body that
+    no deadline bounds (`stack.HasBodyDeadline`).
 
 ### httpx
 
@@ -37,7 +35,8 @@
   The deadline is armed only while a read waits. All reads end by the
   request's timeout or the server's `ReadTimeout`, whichever comes first
   (30 s without either). What net/http reads after the handler waits at
-  most `idle`, and a handler the timeout left behind reads no more.
+  most `idle`, and a handler the timeout left behind reads no more and
+  sets no deadline.
 - **feat: `stack.IsOrdinary(r)`** tells middleware inside the stack whether
   a request runs under the buffering timeout (not a WebSocket upgrade,
   static read or streaming route), and `stack.Resolve(opts...)` returns

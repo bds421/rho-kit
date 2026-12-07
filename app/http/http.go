@@ -277,21 +277,22 @@ func WithDrainTimeout(d time.Duration) Option {
 // ([stack.IsOrdinary]) run at once with [inflight.Middleware] on slots,
 // at [app.PhaseInFlight]: after the rate limit, so a client over its
 // limit is refused before it waits, and after the middleware read the
-// body ([inflight.WithPrefetch]), so a client that sends its body slowly
-// holds no slot. [stack.WithBodyDeadline] bounds how slowly: the body
-// must come at its minimum rate, before the slot and, for the rest of a
-// body larger than the prefetch, while the request holds it. An
-// anonymous request's body is read before authentication refuses it;
-// the rate limit bounds how many. WebSocket upgrades, static reads and
-// streaming routes take no slot; exempt other long requests with
-// [inflight.WithExempt], or give them a limit of their own with a second
-// WithInFlightLimit. Size slots to what the server and its database serve
-// at once; [bulkhead.WithMetrics] exports the requests in flight and the
+// whole body ([inflight.WithMaxBody], [inflight.WithBodyBudget]), so a
+// client that sends its body slowly holds no slot and a request never
+// reads its body while it holds one. [stack.WithBodyDeadline] bounds how
+// slowly a body may come. An anonymous request's body is read before
+// authentication refuses it; the rate limit in front bounds how many.
+// WebSocket upgrades, static reads and streaming routes take no slot;
+// exempt other long requests with [inflight.WithExempt], or give them a
+// limit of their own with a second WithInFlightLimit whose requests the
+// first exempts. Size slots to what the server and its database serve at
+// once; [bulkhead.WithMetrics] exports the requests in flight and the
 // ones refused. The bulkhead's wait must be shorter than the stack's
-// timeout, which would otherwise answer first and hide the refusal; the
-// default stack must be on, which marks the ordinary requests; and a body
-// deadline with a minimum rate must be set: the Builder panics
-// otherwise. Panics as [inflight.Middleware] does.
+// timeout, which would otherwise answer first and hide the refusal (the
+// time the body took counts against it too); the default stack must be
+// on, which marks the ordinary requests; and a body deadline with a
+// minimum rate must be set: the Builder panics otherwise. Panics as
+// [inflight.Middleware] does.
 func WithInFlightLimit(slots *bulkhead.Bulkhead, opts ...inflight.Option) Option {
 	all := append([]inflight.Option{inflight.WithExempt(notOrdinary)}, opts...)
 	limit := inFlightLimit{slots: slots, middleware: inflight.Middleware(slots, all...)}

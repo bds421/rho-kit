@@ -168,26 +168,20 @@ func TestBodyBudgetHasAFiniteEnd(t *testing.T) {
 	}
 }
 
-// Bytes read before a restart earn the rest no time at the minimum rate,
-// and the restart finds the deadline though the body was wrapped since.
-func TestRestartBodyDeadlineThroughAWrappedBody(t *testing.T) {
+// The body deadline is found through the request's context, though a
+// size limit wrapped the body since.
+func TestHasBodyDeadlineThroughAWrappedBody(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	var restarted bool
-	var moved int64
+	var found bool
 	h := Default(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // a wrapper in between
-		if _, err := io.ReadFull(r.Body, make([]byte, 3)); err != nil {
-			t.Error(err)
-		}
-		restarted = RestartBodyDeadline(r)
-		moved = r.Context().Value(budgetKey{}).(*budgetBody).budget.moved
+		found = HasBodyDeadline(r)
 		w.WriteHeader(http.StatusNoContent)
-	}), logger, WithoutMetrics(), WithBodyDeadline(time.Second, 1))
+	}), logger, WithoutMetrics(), WithMaxBody(1<<10), WithBodyDeadline(time.Second, 1))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/orders", strings.NewReader("abcdef")))
-	if !restarted || moved != 0 {
-		t.Errorf("restarted %v, moved %d after the restart", restarted, moved)
+	if !found {
+		t.Error("the deadline is hidden behind the size limit")
 	}
-	if RestartBodyDeadline(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))) {
+	if HasBodyDeadline(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))) {
 		t.Error("a request without a body deadline reports one")
 	}
 }
@@ -210,4 +204,57 @@ func TestBodyIsNotReadAfterTheHandler(t *testing.T) {
 	if len(rec.read) != set {
 		t.Errorf("a late read set a deadline")
 	}
+}
+
+// After the end, no deadline is set any more.
+func TestDeadlineGuardStopsAtTheEnd(t *testing.T) {
+	var set []time.Time
+	g := &deadlineGuard{set: func(d time.Time) error { set = append(set, d); return nil }}
+	if err := g.Set(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	g.End(time.Now())
+	if err := g.Set(time.Now()); !errors.Is(err, http.ErrBodyReadAfterClose) || len(set) != 2 {
+		t.Errorf("after the end: %v, %d deadlines set", err, len(set))
+	}
+}
+
+// A client that resets its HTTP/2 stream while the handler reads the body
+// ends the request; the handler the timeout leaves behind then reads no
+// more and sets no deadline on a stream net/http has let go (run with
+// -race).
+func TestAbandonedHandlerTouchesNoStream(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	read := make(chan error, 1)
+	srv := httptest.NewUnstartedServer(Default(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.Copy(io.Discard, r.Body)
+		_, _ = r.Body.Read(make([]byte, 1)) // once more, after the request ended
+		read <- err
+	}), logger, WithoutMetrics(), WithTimeout(time.Minute), WithBodyDeadline(time.Minute, 1)))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	body, send := io.Pipe()
+	ctx, cancel := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/orders", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := srv.Client().Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	if _, err := send.Write([]byte("part")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-done
+	if err := <-read; err == nil {
+		t.Error("the body read on after the stream was reset")
+	}
+	_ = send.Close()
 }

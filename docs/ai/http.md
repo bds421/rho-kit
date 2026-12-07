@@ -408,15 +408,16 @@ A slot bounds work, not a client's pace:
 
 - The limit runs at `app.PhaseInFlight`, after the rate limit: a client over its
   limit is refused before it waits for a slot.
-- It reads the body (up to `inflight.WithPrefetch`, 64 KiB by default) before
-  the request takes a slot, so a client that sends its body slowly holds none.
-  What it reads grows as bytes arrive; all requests together hold at most
-  `inflight.WithPrefetchBudget` (64 MiB) before their slot, the rest are
-  refused.
-  `stack.WithBodyDeadline`, which the limit requires with a minimum rate,
-  bounds how slowly a body may come: each read waits at most the idle time, all
-  reads together idle + bytes/minRate. The rest of a body beyond the prefetch
-  is read while the request holds its slot, under the deadline started over.
+- It reads the whole body before the request takes a slot, so a client that
+  sends its body slowly holds none, and a request never reads its body while it
+  holds one. A body over `inflight.WithMaxBody` (1 MiB; set it to the largest
+  ordinary body) is answered 413, one that fails to arrive 408, both without a
+  slot. Only bytes that arrived count against `inflight.WithBodyBudget` (64 MiB
+  for all requests together); past it a request is refused.
+- `stack.WithBodyDeadline`, which the limit requires with a minimum rate, bounds
+  how slowly a body may come: each read waits at most the idle time, all reads
+  together idle + bytes/minRate, never past the request timeout or the server's
+  `ReadTimeout`.
 - Only ordinary requests count (`stack.IsOrdinary`): WebSocket upgrades on
   `WithWebSocketPaths`, reads under `WithStaticPaths` and `WithStreamingRoutes`
   keep no slot, so one client holding long requests cannot starve the short
