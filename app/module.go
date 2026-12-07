@@ -180,6 +180,12 @@ const (
 	// PhaseSignedRequest rejects unsigned or malformed requests
 	// before any of the deeper crypto / context work runs.
 	PhaseSignedRequest MiddlewarePhase = 40
+	// PhaseInFlight bounds the requests in flight (app/http
+	// WithInFlightLimit) after the rate limit has refused clients over
+	// their limit, so they never wait for a slot, and before the
+	// signed-request crypto and authentication do the work the slot
+	// bounds.
+	PhaseInFlight MiddlewarePhase = 45
 	// PhaseRateLimit cheap-rejects hostile clients before the
 	// signed-request crypto verification runs.
 	PhaseRateLimit MiddlewarePhase = 50

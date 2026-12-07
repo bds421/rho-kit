@@ -18,7 +18,7 @@
   `httpx/websocket.WithMaxConnections` already cap inbound
   concurrency at the server boundary.
 - **Inbound HTTP requests in flight:** `httpx/middleware/inflight`
-  (through `stack.WithInFlightLimit`) runs a bulkhead per request
+  (through `app/http.WithInFlightLimit`) runs a bulkhead per request
   and answers 503 with Retry-After when it is full.
 - **Per-tenant rate limit, not per-downstream concurrency:**
   `httpx/middleware/ratelimit` (sliding window) or

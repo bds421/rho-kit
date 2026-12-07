@@ -2,9 +2,13 @@ package inflight_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -126,6 +130,8 @@ func TestMiddleware_PanicsOnMisconfiguration(t *testing.T) {
 	assert.Panics(t, func() { inflight.WithRetryAfter(25 * time.Hour) })
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1, bulkhead.WithMaxQueueWait(time.Second))) }, "waiters without a cap")
 	assert.Panics(t, func() { inflight.WithErrorWriter(nil) })
+	assert.Panics(t, func() { inflight.WithExempt(nil) })
+	assert.Panics(t, func() { inflight.WithPrefetch(-1) })
 	assert.Panics(t, func() { inflight.Middleware(bulkhead.New("api", 1), nil) })
 }
 
@@ -142,4 +148,92 @@ func TestMiddleware_DeadlineWhileItWaitsIsRefused(t *testing.T) {
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 		assert.Equal(t, "1", rec.Header().Get("Retry-After"))
 	})
+}
+
+func TestMiddleware_TricklingBodyHoldsNoSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slots := bulkhead.New("api", 1)
+		var got []string
+		h := inflight.Middleware(slots)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			got = append(got, string(b))
+			w.WriteHeader(http.StatusNoContent)
+		}))
+
+		body, send := io.Pipe()
+		slow := httptest.NewRequest(http.MethodPost, "/", body)
+		slowDone := make(chan int)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, slow)
+			slowDone <- rec.Code
+		}()
+		go func() { _, _ = send.Write([]byte("first ")) }()
+		synctest.Wait()
+		assert.Equal(t, 0, slots.InFlight(), "a body still arriving holds no slot")
+
+		assert.Equal(t, http.StatusNoContent, serve(h).Code, "another request runs meanwhile")
+
+		go func() {
+			_, _ = send.Write([]byte("rest"))
+			_ = send.Close()
+		}()
+		assert.Equal(t, http.StatusNoContent, <-slowDone)
+		assert.Equal(t, []string{"", "first rest"}, got)
+	})
+}
+
+func TestMiddleware_PrefetchHandsTheWholeBodyOn(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	for _, tc := range []struct {
+		name     string
+		prefetch int64
+		body     string
+	}{
+		{"shorter than the prefetch", 1 << 10, "short"},
+		{"longer than the prefetch", 10, long},
+		{"exactly the prefetch", 100, long},
+		{"no prefetch", 0, long},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			h := inflight.Middleware(bulkhead.New("api", 1), inflight.WithPrefetch(tc.prefetch))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.NoError(t, r.Body.Close())
+				got = string(b)
+			}))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body)))
+			assert.Equal(t, tc.body, got)
+		})
+	}
+}
+
+func TestMiddleware_PrefetchKeepsTheReadError(t *testing.T) {
+	var got string
+	var readErr error
+	h := inflight.Middleware(bulkhead.New("api", 1))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		got, readErr = string(b), err
+	}))
+	tooLarge := errors.New("body too large")
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", io.MultiReader(strings.NewReader("part"), iotest.ErrReader(tooLarge))))
+	assert.Equal(t, "part", got)
+	assert.ErrorIs(t, readErr, tooLarge, "the handler answers the error the body ended with")
+}
+
+func TestMiddleware_ExemptRequestsTakeNoSlot(t *testing.T) {
+	slots := bulkhead.New("api", 1)
+	hold, err := slots.Acquire(context.Background())
+	require.NoError(t, err)
+	defer hold()
+	h := inflight.Middleware(slots,
+		inflight.WithExempt(func(r *http.Request) bool { return r.URL.Path == "/long" }),
+		inflight.WithExempt(func(r *http.Request) bool { return r.URL.Path == "/stream" }),
+	)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for path, want := range map[string]int{"/long": http.StatusNoContent, "/stream": http.StatusNoContent, "/short": http.StatusServiceUnavailable} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		assert.Equal(t, want, rec.Code, path)
+	}
 }

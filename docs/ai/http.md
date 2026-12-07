@@ -387,8 +387,8 @@ ip := clientip.ClientIP(r) // trusts X-Real-IP, X-Forwarded-For from loopback pe
 ## Requests in Flight
 
 Rate limits bound how often each client calls, not how many requests the server
-holds when many call at once. `stack.WithInFlightLimit` bounds those: a request
-waits for one of the bulkhead's slots at most its `MaxQueueWait`, and is
+holds when many call at once. `app/http.WithInFlightLimit` bounds those: a
+request waits for one of the bulkhead's slots at most its `MaxQueueWait`, and is
 refused with 503 and `Retry-After` (1 s, `inflight.WithRetryAfter`) when none
 frees, so a server past its capacity sheds load instead of piling it up. A
 bulkhead that waits must cap its waiters (`WithMaxQueue`) and wait less than
@@ -399,15 +399,29 @@ slots := bulkhead.New("api", 256,
     bulkhead.WithMaxQueueWait(100*time.Millisecond), // a short burst waits
     bulkhead.WithMaxQueue(256),                      // and no more than this many
     bulkhead.WithMetrics(bulkhead.NewMetrics()))
-handler := stack.Default(mux, logger, stack.WithInFlightLimit(slots,
-    inflight.WithErrorWriter(writeProblem))) // the service's error format
+apphttp.Module(
+    apphttp.WithStackOptions(stack.WithBodyDeadline(5*time.Second, 64<<10)),
+    apphttp.WithInFlightLimit(slots, inflight.WithErrorWriter(writeProblem)))
 ```
 
-Only requests under the buffering timeout count: WebSocket upgrades on
-`WithWebSocketPaths`, reads under `WithStaticPaths` and `WithStreamingRoutes`
-keep no slot, so one client holding long requests cannot starve the short
-ones. A slot is held until the handler returns. Metrics: `bulkhead_in_flight{name}`
-and `bulkhead_acquisitions_total{name,outcome="full"}` (refused).
+A slot bounds work, not a client's pace:
+
+- The limit runs at `app.PhaseInFlight`, after the rate limit: a client over its
+  limit is refused before it waits for a slot.
+- It reads the first 64 KiB of a body (`inflight.WithPrefetch`) before it takes
+  a slot, so a client that trickles its body holds none. `stack.WithBodyDeadline`
+  bounds how long a body of an ordinary request may trickle: each read waits at
+  most the idle time, all reads together idle + bytes/minRate.
+- Only ordinary requests count (`stack.IsOrdinary`): WebSocket upgrades on
+  `WithWebSocketPaths`, reads under `WithStaticPaths` and `WithStreamingRoutes`
+  keep no slot, so one client holding long requests cannot starve the short
+  ones. Exempt other long requests with `inflight.WithExempt`, or give them a
+  second `WithInFlightLimit` of their own.
+
+A slot is held until the handler returns. Metrics: `bulkhead_in_flight{name}`
+and `bulkhead_acquisitions_total{name,outcome="full"}` (refused). Without the
+app Builder, mount `inflight.Middleware(slots, inflight.WithExempt(notOrdinary))`
+after your rate limiter, inside `stack.Default`.
 
 ## Uploads and Downloads (Streaming Routes)
 

@@ -7,13 +7,19 @@
 // request while a slot of a [bulkhead.Bulkhead] is free, lets it wait
 // for one at most the bulkhead's MaxQueueWait, and answers the rest with
 // 503 Service Unavailable and Retry-After, so overload sheds load instead
-// of piling it up. The bulkhead's WithMaxQueue caps the waiters too.
+// of piling it up. A bulkhead that waits must cap its waiters
+// (WithMaxQueue).
 //
-// The limit is for short request/response calls. Long-lived requests
-// (WebSocket connections, uploads and downloads, server-sent events)
-// would hold a slot for minutes and starve the short ones: keep them
-// out. stack.WithInFlightLimit does that: it counts only the requests
-// under the stack's buffering timeout.
+// A slot should bound work, not a client's pace. Middleware reads the
+// first bytes of a body before it takes a slot ([WithPrefetch]), so a
+// client that trickles its body holds none; the stack's body deadline
+// (stack.WithBodyDeadline) bounds how long it may trickle. Mount the
+// middleware after the rate limit, so a client over its limit is refused
+// before it waits for a slot: app/http.WithInFlightLimit puts it there.
+// Long-lived requests (WebSocket connections, uploads and downloads,
+// server-sent events) would hold a slot for minutes and starve the short
+// ones: exempt them ([WithExempt]; app/http exempts every request
+// stack.IsOrdinary does not name).
 //
 // Metrics are the bulkhead's ([bulkhead.WithMetrics]):
 // bulkhead_in_flight{name} is the requests in flight,

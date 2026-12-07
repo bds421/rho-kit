@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.84.0 — 2026-12-07
+
+### app/http
+
+- **feat!: `WithInFlightLimit(slots, opts...)` replaces
+  `stack.WithInFlightLimit` and takes the slot after the rate limit.** The
+  limit runs at the new phase `app.PhaseInFlight`, between the rate limit
+  and the signed-request check, so a client over its limit is refused
+  before it waits for a slot. In the stack, a slot was taken before the
+  rate limit and before the body arrived: a few addresses posting slowly
+  within their allowance held every slot, and everyone else got 503. Only
+  ordinary requests count (`stack.IsOrdinary`); a second
+  `WithInFlightLimit` gives other requests a limit of their own. The
+  Builder panics when the wait is not shorter than the stack's timeout or
+  the default stack is off.
+
+### httpx
+
+- **feat: the in-flight limit reads the first bytes of a body before it
+  takes a slot** (`inflight.WithPrefetch`, 64 KiB by default), so a client
+  that trickles its body holds no slot. `inflight.WithExempt` passes
+  requests without one.
+- **feat: `stack.WithBodyDeadline(idle, minRate)` bounds how the body of an
+  ordinary request arrives**, as a streaming route's `Idle` and `MinRate`
+  do: each read waits at most `idle`, all together `idle + bytes/minRate`.
+  The deadline is armed only while a read waits. Without it a body is
+  bounded only by the server's `ReadTimeout`.
+- **feat: `stack.IsOrdinary(r)`** tells middleware inside the stack whether
+  a request runs under the buffering timeout (not a WebSocket upgrade,
+  static read or streaming route), and `stack.Resolve(opts...)` returns
+  the configuration `Default` builds.
+
 ## v2.83.0 — 2026-12-07
 
 ### httpx

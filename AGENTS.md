@@ -126,7 +126,7 @@ row you start from:
 | Decode zstd from untrusted senders | `codec/zstd` (`NewDecoder(Limits{MaxSize, MaxRatio, Concurrency})`; a bomb fails with `ErrTooLarge` before allocating) | [codec/zstd](codec/zstd/doc.go) |
 | Serve a built web app (SPA) | `httpx/webapp` (precompressed files, immutable hashed assets) with `stack.WithStaticPaths` | [http](docs/ai/http.md) |
 | Stream large uploads and downloads past the buffering request timeout, with idle, minimum-rate and total deadlines per route | `stack.WithStreamingRoutes(stack.StreamingRoute{Pattern, Timeout, Idle, MinRate})` | [http](docs/ai/http.md) |
-| Bound the requests a server works on at once; past the limit wait briefly, then 503 with Retry-After (WebSocket, streaming and static routes excluded) | `stack.WithInFlightLimit(bulkhead.New("api", n, bulkhead.WithMaxQueueWait(d), bulkhead.WithMaxQueue(m)))`, `httpx/middleware/inflight` | [http](docs/ai/http.md) |
+| Bound the requests a server works on at once; past the limit wait briefly, then 503 with Retry-After (WebSocket, streaming and static routes excluded) | `app/http.WithInFlightLimit(bulkhead.New("api", n, bulkhead.WithMaxQueueWait(d), bulkhead.WithMaxQueue(m)))` after the rate limit, with `stack.WithBodyDeadline(idle, minRate)`; `httpx/middleware/inflight` | [http](docs/ai/http.md) |
 | Distributed locking | `data/lock/redislock` | [redis](docs/ai/redis.md) |
 | Fan-out N tasks concurrently | `runtime/concurrency` (FanOut, FanOutSettled) | [utilities](docs/ai/utilities.md) |
 | Bound work at once in all and per key, waiting or refusing at once | `runtime/concurrency.KeyedSlots` (`Acquire(ctx, key)` waits, `TryAcquire(key)` returns `release, ok` without waiting) | [utilities](docs/ai/utilities.md) |

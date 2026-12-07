@@ -18,6 +18,7 @@
 //	        http.WithServerOption(myOpt),
 //	        http.WithStackOptions(stackOpt1, stackOpt2),
 //	        http.WithStackOptions(stack.WithStreamingRoutes(route)), // uploads, downloads
+//	        http.WithInFlightLimit(slots),              // shed load past capacity
 //	        http.WithoutDefaultStack(),
 //	        http.WithInternalNonLoopback(),             // bind /metrics publicly
 //	        http.WithCustomReadiness(myHandler),
@@ -41,8 +42,10 @@ import (
 
 	"github.com/bds421/rho-kit/app/v2"
 	kithttpx "github.com/bds421/rho-kit/httpx/v2"
+	"github.com/bds421/rho-kit/httpx/v2/middleware/inflight"
 	"github.com/bds421/rho-kit/httpx/v2/middleware/stack"
 	"github.com/bds421/rho-kit/observability/v2/health"
+	"github.com/bds421/rho-kit/resilience/v2/bulkhead"
 	"github.com/bds421/rho-kit/security/v2/netutil"
 )
 
@@ -72,6 +75,14 @@ type config struct {
 	internalTLS      *tls.Config
 
 	drainTimeout time.Duration
+
+	inFlight []inFlightLimit
+}
+
+// inFlightLimit is one [WithInFlightLimit]: its bulkhead and middleware.
+type inFlightLimit struct {
+	slots      *bulkhead.Bulkhead
+	middleware func(http.Handler) http.Handler
 }
 
 // WithoutTLS acknowledges that the public HTTP server will run
@@ -262,6 +273,29 @@ func WithDrainTimeout(d time.Duration) Option {
 	return func(c *config) { c.drainTimeout = d }
 }
 
+// WithInFlightLimit bounds how many ordinary requests
+// ([stack.IsOrdinary]) run at once with [inflight.Middleware] on slots,
+// at [app.PhaseInFlight]: after the rate limit, so a client over its
+// limit is refused before it waits, and after the middleware read the
+// first bytes of the body ([inflight.WithPrefetch]), so a client that
+// trickles its body holds no slot; bound how long it may trickle with
+// [stack.WithBodyDeadline]. WebSocket upgrades, static reads and
+// streaming routes take no slot; exempt other long requests with
+// [inflight.WithExempt], or give them a limit of their own with a second
+// WithInFlightLimit. Size slots to what the server and its database serve
+// at once; [bulkhead.WithMetrics] exports the requests in flight and the
+// ones refused. The bulkhead's wait must be shorter than the stack's
+// timeout, which would otherwise answer first and hide the refusal, and
+// the default stack must be on, which marks the ordinary requests: the
+// Builder panics otherwise. Panics as [inflight.Middleware] does.
+func WithInFlightLimit(slots *bulkhead.Bulkhead, opts ...inflight.Option) Option {
+	all := append([]inflight.Option{inflight.WithExempt(notOrdinary)}, opts...)
+	limit := inFlightLimit{slots: slots, middleware: inflight.Middleware(slots, all...)}
+	return func(c *config) { c.inFlight = append(c.inFlight, limit) }
+}
+
+func notOrdinary(r *http.Request) bool { return !stack.IsOrdinary(r) }
+
 // Module returns an [app.Module] carrying the HTTP server
 // configuration. The Builder reads the configuration via the
 // [app.HTTPConfigProvider] capability and applies it to the
@@ -316,3 +350,23 @@ func (m *httpModule) InternalTLS() *tls.Config       { return m.cfg.internalTLS 
 
 // DrainProvider implementation.
 func (m *httpModule) DrainTimeout() time.Duration { return m.cfg.drainTimeout }
+
+// PublicMiddleware implements [app.MiddlewareInstaller]: the in-flight
+// limits at [app.PhaseInFlight].
+func (m *httpModule) PublicMiddleware() []app.PhasedMiddleware {
+	if len(m.cfg.inFlight) == 0 {
+		return nil
+	}
+	if m.cfg.disableDefaultStack {
+		panic("app/http: WithInFlightLimit needs the default stack, which marks the ordinary requests")
+	}
+	stacked := stack.Resolve(m.cfg.stackOpts...)
+	out := make([]app.PhasedMiddleware, 0, len(m.cfg.inFlight))
+	for _, limit := range m.cfg.inFlight {
+		if stacked.EnableTimeout && stacked.Timeout > 0 && limit.slots.MaxQueueWait() >= stacked.Timeout {
+			panic("app/http: the in-flight limit's wait must be shorter than the stack's timeout")
+		}
+		out = append(out, app.PhasedMiddleware{Phase: app.PhaseInFlight, Func: limit.middleware})
+	}
+	return out
+}
