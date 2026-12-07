@@ -8,10 +8,10 @@ github.com/aws/aws-sdk-go-v2/service/kms v1.63.0 h1:Ovjb0ZSWfm+hPYFgU9BX0Oy7C/ob
 github.com/aws/aws-sdk-go-v2/service/kms v1.63.0/go.mod h1:VMuZyNobzmV/0SRCH5p+0dziD4U5AktOi3TzFMXq1rg=
 github.com/aws/smithy-go v1.28.9 h1:zkZ058OpNX0iGTK24b+ZUEQSMc11CBA6oO7xtKZfzkY=
 github.com/aws/smithy-go v1.28.9/go.mod h1:YE2RhdIuDbA5E5bTdciG9KrW3+TiEONeUWCqxX9i1Fc=
-github.com/bds421/rho-kit/core/v2 v2.83.0 h1:Rj1xgVgcD2IVZ/dPhkdhT7wwsIs4O17i72Niz3+YeqA=
-github.com/bds421/rho-kit/core/v2 v2.83.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/crypto/v2 v2.83.0 h1:XO+YOIBvQo1yjVrC7oIMGBDqoCDqBbHtQoUhng2ncyM=
-github.com/bds421/rho-kit/crypto/v2 v2.83.0/go.mod h1:r/ldU+7yu0RCU/UzMzaX+7iBx/5TyF+Rs571zo8eHD0=
+github.com/bds421/rho-kit/core/v2 v2.84.0 h1:WadDCUEpvVFrhsQABdafswTPU41EF7CZAyw39wE5RyY=
+github.com/bds421/rho-kit/core/v2 v2.84.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/crypto/v2 v2.84.0 h1:vYvksifoLrF8Z2cOJ2QJs07/qCyLOJ0JilgLGsA8qOA=
+github.com/bds421/rho-kit/crypto/v2 v2.84.0/go.mod h1:a2fm2Buaoa0g1XMOUi+E30v3fQ5DBZD43ilsDsHv6rQ=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/c2sp/wycheproof v0.0.0-20260105152342-fca0d3ba9f12 h1:C34LW7dhWgjAaAOdNB8z2UCyJsXDjC6UTILljHuqOlI=
