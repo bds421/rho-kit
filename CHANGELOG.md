@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.87.0 — 2026-12-07
+
+### core
+
+- **feat: `safecast.IntToInt16` and `Int64ToInt16`, with their `Try`
+  variants, narrow to int16.** A smallint column or field had no bounded
+  cast, so its callers cast by hand and silenced gosec G115.
+
 ## v2.86.0 — 2026-12-07
 
 ### realtime/centrifuge

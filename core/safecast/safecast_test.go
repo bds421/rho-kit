@@ -135,3 +135,34 @@ func TestIntToUint32_property(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestToInt16(t *testing.T) {
+	cases := []struct {
+		in   int64
+		want int16
+		fits bool
+	}{
+		{0, 0, true},
+		{-1, -1, true},
+		{math.MaxInt16, math.MaxInt16, true},
+		{math.MinInt16, math.MinInt16, true},
+		{math.MaxInt16 + 1, math.MaxInt16, false},
+		{math.MinInt16 - 1, math.MinInt16, false},
+		{math.MaxInt64, math.MaxInt16, false},
+		{math.MinInt64, math.MinInt16, false},
+	}
+	for _, c := range cases {
+		if got, fits := TryInt64ToInt16(c.in); got != c.want || fits != c.fits {
+			t.Errorf("TryInt64ToInt16(%d) = %d, %v; want %d, %v", c.in, got, fits, c.want, c.fits)
+		}
+		if got := Int64ToInt16(c.in); got != c.want {
+			t.Errorf("Int64ToInt16(%d) = %d, want %d", c.in, got, c.want)
+		}
+		if got, fits := TryIntToInt16(int(c.in)); got != c.want || fits != c.fits {
+			t.Errorf("TryIntToInt16(%d) = %d, %v; want %d, %v", c.in, got, fits, c.want, c.fits)
+		}
+		if got := IntToInt16(int(c.in)); got != c.want {
+			t.Errorf("IntToInt16(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}

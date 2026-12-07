@@ -118,3 +118,34 @@ func TryIntToUint64(v int) (uint64, bool) {
 	}
 	return uint64(v), true
 }
+
+// IntToInt16 narrows v to int16, clamping to [math.MaxInt16] on overflow
+// and [math.MinInt16] on underflow.
+func IntToInt16(v int) int16 {
+	n, _ := TryIntToInt16(v)
+	return n
+}
+
+// TryIntToInt16 narrows v to int16, returning (value, true) when v fits
+// and (clamped, false) on overflow / underflow.
+func TryIntToInt16(v int) (int16, bool) {
+	return TryInt64ToInt16(int64(v))
+}
+
+// Int64ToInt16 narrows v to int16, clamping on overflow / underflow.
+func Int64ToInt16(v int64) int16 {
+	n, _ := TryInt64ToInt16(v)
+	return n
+}
+
+// TryInt64ToInt16 narrows v to int16. Returns (value, true) when v fits;
+// (clamped, false) on overflow / underflow.
+func TryInt64ToInt16(v int64) (int16, bool) {
+	if v > math.MaxInt16 {
+		return math.MaxInt16, false
+	}
+	if v < math.MinInt16 {
+		return math.MinInt16, false
+	}
+	return int16(v), true
+}
