@@ -1,9 +1,9 @@
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/bds421/rho-kit/core/v2 v2.87.0 h1:v7eh8sKFjZwU9aDiwIkRmZ0a5vY0FJ2MA/RnMIFgZj0=
-github.com/bds421/rho-kit/core/v2 v2.87.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/data/v2 v2.87.0 h1:ZueXWIqmHzRpOZNjqWqJxJ/4xZHSwbRyxB1nPOrAbaY=
-github.com/bds421/rho-kit/data/v2 v2.87.0/go.mod h1:BS2VOKB2Q5NN4+qBFAPeG7fMU32F0VqBvmvxY8z0IJ8=
+github.com/bds421/rho-kit/core/v2 v2.88.0 h1:5vo7NeIht9d09KBDJZJEeCdTg/L95CSaeZvWPlNEHks=
+github.com/bds421/rho-kit/core/v2 v2.88.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/data/v2 v2.88.0 h1:7XapCpCGmgfZAxDy+VuIb9H/PbjMrW2S5HICjeIJgf4=
+github.com/bds421/rho-kit/data/v2 v2.88.0/go.mod h1:3xvRokyfTvw+LyrIuspUMb8G1mXEQGVi0v0f1diL2Fw=
 github.com/bds421/rho-mclock v0.3.0 h1:q7MoFTjPddDtd0m4B7Ylqy63NP3tL9W7DGrj32CYgU0=
 github.com/bds421/rho-mclock v0.3.0/go.mod h1:3fqGktCVyUwDfvatRY2+KPB6k5sVSpHQZrJOrZgSZrU=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
