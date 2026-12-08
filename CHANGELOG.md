@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.88.0 — 2026-12-08
 
 ### httpx, httpx/middleware/timeout
 
