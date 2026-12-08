@@ -85,7 +85,9 @@ func WithMaxBufferSize(size int) Option {
 // to observe cancellation after writing the timeout response, and how long
 // it waits for the handler of a cancelled request before answering it.
 // The default is 100ms. Set d to 0 to return immediately after the error
-// response is written.
+// response is written; a body read that ran into the read deadline may
+// then be answered 503 instead of 408, since on HTTP/1 net/http cancels
+// the request before the read's error reaches the middleware.
 //
 // Panics if d is negative.
 func WithPostTimeoutWait(d time.Duration) Option {
