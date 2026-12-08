@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.88.0 h1:5vo7NeIht9d09KBDJZJEeCdTg/L95CSaeZvWPlNEHks=
-github.com/bds421/rho-kit/core/v2 v2.88.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/data/v2 v2.88.0 h1:7XapCpCGmgfZAxDy+VuIb9H/PbjMrW2S5HICjeIJgf4=
-github.com/bds421/rho-kit/data/v2 v2.88.0/go.mod h1:3xvRokyfTvw+LyrIuspUMb8G1mXEQGVi0v0f1diL2Fw=
+github.com/bds421/rho-kit/core/v2 v2.89.0 h1:0d31fiJ1CroVtiFVfJb82chWm8rIJBbudzlZIFRa5Ko=
+github.com/bds421/rho-kit/core/v2 v2.89.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/data/v2 v2.89.0 h1:2OxtsOCC3rBonr4ye2+TK72N2W1Eauz0yYmn9Zg81J8=
+github.com/bds421/rho-kit/data/v2 v2.89.0/go.mod h1:A/j7S3hHWr1zzC/cndOfaS+CM+YGeePM+PFePclTnBw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
