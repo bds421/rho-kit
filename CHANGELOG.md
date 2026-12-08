@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.89.0 — 2026-12-09
+
+### auth/saml
+
+- **feat: a sign-in can ask the identity provider to authenticate again.**
+  `StartRequest.ForceAuthn` sets ForceAuthn on the AuthnRequest, and
+  `Finish` refuses an answer whose AuthnInstant is missing or more than a
+  minute older than the request with `ErrNotReauthenticated`, so a
+  provider that reuses its session cannot pass as a fresh sign-in.
+  `Result.AuthnInstant` is when the provider authenticated the user;
+  `samltest` reads ForceAuthn and writes a chosen AuthnInstant.
+
 ## v2.88.0 — 2026-12-08
 
 ### httpx, httpx/middleware/timeout

@@ -345,3 +345,49 @@ func TestStartKeepsOnlyAnOriginRelativeTarget(t *testing.T) {
 		assert.Equal(t, want, res.RedirectTo, "start with %q", target)
 	}
 }
+
+func TestAForcedSignInNeedsAFreshAuthentication(t *testing.T) {
+	h := newHarness(t)
+	start := func(force bool) signIn {
+		rec := httptest.NewRecorder()
+		target, err := h.flow.Start(rec, httptest.NewRequest(http.MethodGet, "https://sp.example.com/sign-in", nil),
+			saml.StartRequest{Config: h.cfg, Key: "p1", ForceAuthn: force})
+		require.NoError(t, err)
+		req, err := h.idp.ReadRequest(target, h.cfg.SPCertificate)
+		require.NoError(t, err)
+		require.Equal(t, force, req.ForceAuthn)
+		return signIn{req: req, cookie: rec.Result().Cookies()[0]}
+	}
+	for name, tc := range map[string]struct {
+		force   bool
+		authnAt time.Duration
+		wantErr error
+	}{
+		"a session older than the request is refused":    {force: true, authnAt: -2 * time.Minute, wantErr: saml.ErrNotReauthenticated},
+		"a provider clock a little behind is tolerated":  {force: true, authnAt: -30 * time.Second},
+		"an authentication after the request passes":     {force: true},
+		"an unforced sign-in takes the provider session": {authnAt: -time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := start(tc.force)
+			a := h.answer(s)
+			a.AuthnInstant = h.now.Add(tc.authnAt)
+			res, err := h.finish(s, a)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, a.AuthnInstant, res.AuthnInstant)
+		})
+	}
+	t.Run("an assertion without an AuthnInstant is refused", func(t *testing.T) {
+		s := start(true)
+		a := h.answer(s)
+		a.Unsigned = func(as *etree.Element) {
+			as.FindElement("./AuthnStatement").RemoveAttr("AuthnInstant")
+		}
+		_, err := h.finish(s, a)
+		require.ErrorIs(t, err, saml.ErrNotReauthenticated)
+	})
+}

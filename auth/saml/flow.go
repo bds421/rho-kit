@@ -38,7 +38,16 @@ var (
 	ErrWrongProvider = errors.New("saml: the answer is not this provider's")
 	// ErrReplay names an assertion used before.
 	ErrReplay = errors.New("saml: assertion replayed")
+	// ErrNotReauthenticated names an answer to a ForceAuthn request whose
+	// AuthnInstant is missing or older than the request: the identity
+	// provider reused a session instead of authenticating the user again.
+	ErrNotReauthenticated = errors.New("saml: the identity provider did not authenticate again")
 )
+
+// authnInstantSkew tolerates an identity provider clock slightly behind
+// ours when an AuthnInstant is compared with the request's start; it is
+// auth/oauth2's skew for auth_time against max_age.
+const authnInstantSkew = time.Minute
 
 // Flow runs the service provider's side of a SAML 2.0 sign-in for an
 // application that keeps its own sessions: Start sends the browser to the
@@ -100,6 +109,10 @@ type StartRequest struct {
 	// RedirectTo is an origin-relative path returned by Finish; any other
 	// value is dropped (core/redirect.Relative).
 	RedirectTo string
+	// ForceAuthn asks the identity provider to authenticate the user again
+	// rather than reuse its session; Finish then refuses an assertion whose
+	// AuthnInstant is older than the request (ErrNotReauthenticated).
+	ForceAuthn bool
 }
 
 // Start stores the request, sets the browser binding cookie on w and
@@ -117,6 +130,7 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request, req StartRequest) (
 	if err != nil {
 		return "", err
 	}
+	sp.ForceAuthn = req.ForceAuthn
 	doc, err := sp.BuildAuthRequestDocumentNoSig()
 	if err != nil {
 		return "", fmt.Errorf("saml: build the request: %w", err)
@@ -124,7 +138,7 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request, req StartRequest) (
 	relayState, binding := rand.Text(), rand.Text()
 	stored := Request{
 		ID: doc.Root().SelectAttrValue("ID", ""), Key: req.Key, IdPEntityID: req.Config.IdPEntityID,
-		Data: req.Data, Binding: hash(binding), CreatedAt: now,
+		Data: req.Data, Binding: hash(binding), CreatedAt: now, ForceAuthn: req.ForceAuthn,
 	}
 	if safe, ok := redirect.Relative(req.RedirectTo); ok {
 		stored.RedirectTo = safe
@@ -148,6 +162,9 @@ type Result struct {
 	// NameID is the subject as the provider names it, in NameIDFormat.
 	NameID, NameIDFormat string
 	SessionIndex         string
+	// AuthnInstant is when the identity provider authenticated the user;
+	// zero when the assertion names no time.
+	AuthnInstant time.Time
 	// Attributes are the assertion's attributes by Name, the key a
 	// consumer reads. FriendlyNames are the same values by FriendlyName,
 	// for display only: a provider chooses them freely.
@@ -198,7 +215,11 @@ func (f *Flow) Finish(w http.ResponseWriter, r *http.Request, resolve func(ctx c
 	if !first {
 		return Result{}, ErrReplay
 	}
-	return resultOf(stored, cfg, v), nil
+	res := resultOf(stored, cfg, v)
+	if stored.ForceAuthn && (res.AuthnInstant.IsZero() || res.AuthnInstant.Before(stored.CreatedAt.Add(-authnInstantSkew))) {
+		return Result{}, ErrNotReauthenticated
+	}
+	return res, nil
 }
 
 // take returns the request named by relayState once, and only to the
@@ -262,6 +283,9 @@ func resultOf(stored Request, cfg Config, v verified) Result {
 	}
 	if a.AuthnStatement != nil {
 		res.SessionIndex = a.AuthnStatement.SessionIndex
+		if a.AuthnStatement.AuthnInstant != nil {
+			res.AuthnInstant = a.AuthnStatement.AuthnInstant.UTC()
+		}
 	}
 	if a.AttributeStatement != nil {
 		for _, attr := range a.AttributeStatement.Attributes {

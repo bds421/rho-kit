@@ -23,6 +23,8 @@ type Request struct {
 	// Binding is the hash of the browser binding cookie's value.
 	Binding   string    `json:"binding"`
 	CreatedAt time.Time `json:"createdAt"`
+	// ForceAuthn asked the identity provider to authenticate again.
+	ForceAuthn bool `json:"forceAuthn,omitempty"`
 }
 
 // RequestStore keeps the requests in flight. Implementations MUST be safe

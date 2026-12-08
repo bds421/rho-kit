@@ -70,6 +70,8 @@ func NewIdP(t testing.TB) *IdP {
 // Request is an AuthnRequest as the identity provider received it.
 type Request struct {
 	ID, Issuer, ACSURL, NameIDFormat, RelayState string
+	// ForceAuthn is the request's ForceAuthn attribute.
+	ForceAuthn bool
 }
 
 // ReadRequest reads the AuthnRequest in target, the URL a service
@@ -115,6 +117,7 @@ func (i *IdP) ReadRequest(target string, spCert *x509.Certificate) (Request, err
 	if issuer := root.SelectElement("Issuer"); issuer != nil {
 		r.Issuer = issuer.Text()
 	}
+	r.ForceAuthn = root.SelectAttrValue("ForceAuthn", "") == "true"
 	if policy := root.SelectElement("NameIDPolicy"); policy != nil {
 		r.NameIDFormat = policy.SelectAttrValue("Format", "")
 	}
@@ -130,7 +133,9 @@ type Answer struct {
 	NameID, NameIDFormat, SessionIndex     string
 	ResponseID, AssertionID                string
 	IssueInstant, NotBefore, NotOnOrAfter  time.Time
-	Attributes                             map[string][]string
+	// AuthnInstant is when the user signed in; zero means IssueInstant.
+	AuthnInstant time.Time
+	Attributes   map[string][]string
 	// SignAssertion and SignResponse choose what is signed.
 	SignAssertion, SignResponse bool
 	// SHA1 signs with RSA-SHA1 and SHA-1 digests.
@@ -224,7 +229,11 @@ func (i *IdP) assertion(a Answer) *etree.Element {
 	conditions.CreateAttr("NotOnOrAfter", stamp(a.NotOnOrAfter))
 	conditions.CreateElement("saml:AudienceRestriction").CreateElement("saml:Audience").SetText(a.Audience)
 	authn := as.CreateElement("saml:AuthnStatement")
-	authn.CreateAttr("AuthnInstant", stamp(a.IssueInstant))
+	authnInstant := a.AuthnInstant
+	if authnInstant.IsZero() {
+		authnInstant = a.IssueInstant
+	}
+	authn.CreateAttr("AuthnInstant", stamp(authnInstant))
 	authn.CreateAttr("SessionIndex", a.SessionIndex)
 	authn.CreateElement("saml:AuthnContext").CreateElement("saml:AuthnContextClassRef").
 		SetText("urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport")

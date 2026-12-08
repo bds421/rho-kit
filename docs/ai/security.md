@@ -421,6 +421,12 @@ path and identity provider, and verifies the answer:
   the configured format (persistent by default).
 - The signed assertion's ID is recorded in the `ReplayCache` until
   NotOnOrAfter; a second use fails with `ErrReplay`.
+- `StartRequest.ForceAuthn` asks the provider to authenticate the user
+  again (a recent sign-in before a sensitive change). `Finish` then
+  refuses an assertion whose AuthnInstant is missing or more than a minute
+  older than the request (auth/oauth2's skew for auth_time) with
+  `ErrNotReauthenticated`: a provider that reused its session. Every
+  `Result` carries `AuthnInstant`.
 
 `Result.Attributes` are keyed by Name, the key to read; `FriendlyNames`,
 which a provider chooses freely, are kept apart. An answer without
