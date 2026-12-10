@@ -3,23 +3,23 @@ module github.com/bds421/rho-kit/app/leader/v2
 go 1.27.4
 
 require (
-	github.com/bds421/rho-kit/app/postgres/v2 v2.91.0
-	github.com/bds421/rho-kit/app/v2 v2.91.0
-	github.com/bds421/rho-kit/infra/leaderelection/pgadvisory/v2 v2.91.0
-	github.com/bds421/rho-kit/infra/v2 v2.91.0
-	github.com/bds421/rho-kit/observability/v2 v2.91.0
+	github.com/bds421/rho-kit/app/postgres/v2 v2.92.0
+	github.com/bds421/rho-kit/app/v2 v2.92.0
+	github.com/bds421/rho-kit/infra/leaderelection/pgadvisory/v2 v2.92.0
+	github.com/bds421/rho-kit/infra/v2 v2.92.0
+	github.com/bds421/rho-kit/observability/v2 v2.92.0
 	github.com/stretchr/testify v1.12.1
 )
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/data/lock/pgadvisory/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/data/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/httpx/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/resilience/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/runtime/v2 v2.91.0 // indirect
-	github.com/bds421/rho-kit/security/v2 v2.91.0 // indirect
+	github.com/bds421/rho-kit/core/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/data/lock/pgadvisory/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/data/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/httpx/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/resilience/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/runtime/v2 v2.92.0 // indirect
+	github.com/bds421/rho-kit/security/v2 v2.92.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v6 v6.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
