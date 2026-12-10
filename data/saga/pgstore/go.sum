@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.90.0 h1:XlifK4veYl5K0uYN1iAy/fGiTs3SsLjPdgJttXyHRWA=
-github.com/bds421/rho-kit/core/v2 v2.90.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/runtime/v2 v2.90.0 h1:4NFQsfg97KKrz52Jc80WbRvMa1npQ1rjRKRF7h76N0c=
-github.com/bds421/rho-kit/runtime/v2 v2.90.0/go.mod h1:BZLnPawIQpLOaLYYeZzahBre74Wr+A1CvwqlYGFD1tk=
+github.com/bds421/rho-kit/core/v2 v2.91.0 h1:SAl6czepotoFKHc81QoiUppSPsn7qW3WDxZzUe2EesY=
+github.com/bds421/rho-kit/core/v2 v2.91.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/runtime/v2 v2.91.0 h1:hl2FqCu9nDzoFp1Xjn0HsA96qKet1KUvR2ct8NiR0I4=
+github.com/bds421/rho-kit/runtime/v2 v2.91.0/go.mod h1:0+E0It8vEIRVQxgwFQ4XugIfTgXHriodJvTt0Tuxuqk=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
