@@ -39,6 +39,9 @@
   context ends, the client takes no new job, lets the running ones finish
   for up to `soft`, then cancels what still runs and waits up to `hard`.
   `periodic.Run(client)` keeps cancelling the running jobs at once.
+  `periodic.Run` gained variadic `RunOption`s: its calls compile
+  unchanged, but a `Run` stored in a typed func variable needs the new
+  type `func(*river.Client[pgx.Tx], ...periodic.RunOption) func(context.Context) error`.
   `Infrastructure.BackgroundWith(name, fn, opts...)` registers a
   background with lifecycle component options, so
   `lifecycle.StopBudget(soft+hard)` gives it that long to stop instead of
