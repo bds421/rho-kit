@@ -12,11 +12,13 @@
   `RemoveKey`, `Close`). Keys are `crypto/hpke` keys of any KEM: X-Wing for
   keys made in Go, X25519 or a NIST curve for PEM keys made with openssl
   (`ParsePrivateKeyPEM`, `ParsePublicKeyPEM`). The key ID is bound into
-  each wrap.
+  each wrap. HPKE's base mode authenticates no sender: a sealer keeps
+  values secret, not authentic beyond their binding. Needs Go 1.26 or newer.
 - **feat: values move from one kind of KEK to another.**
   `envelope.WithOlder(current, older...)` wraps with `current` and unwraps
   with the first KEK that opens a wrap, so `RewrapColumn` moves values a
-  symmetric key sealed under an asymmetric one.
+  symmetric key sealed under an asymmetric one. Name the current KEK's keys
+  apart from the older ones'.
 
 ### crypto/envelope/pgcolumn
 

@@ -133,3 +133,26 @@ func pemPair(t *testing.T) (hpke.PrivateKey, hpke.PublicKey) {
 	}
 	return priv, pub
 }
+
+// A wrap opens only under the key ID it was made for, even where the same
+// private key is held under another ID.
+func TestAWrapOpensOnlyUnderItsKeyID(t *testing.T) {
+	priv, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := kekhpke.NewKEK("a", priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.AddKey("b", priv); err != nil {
+		t.Fatal(err)
+	}
+	_, wrapped, err := k.Wrap(context.Background(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Unwrap(context.Background(), "b", wrapped); err == nil {
+		t.Error("a wrap for a opened under b")
+	}
+}

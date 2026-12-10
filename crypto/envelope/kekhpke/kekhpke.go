@@ -20,7 +20,11 @@
 // another kind open through [envelope.WithOlder].
 //
 // Like kekstatic, the private keys live in process memory: whoever reads
-// the opening process's memory reads every value.
+// the opening process's memory reads every value; Close drops them but
+// cannot zero them. HPKE's base mode authenticates no sender: whoever
+// holds the public key, the sealing process too, can seal a value that
+// opens under its key ID, so a sealer keeps values secret, not authentic
+// beyond their binding.
 package kekhpke
 
 import (
@@ -248,6 +252,9 @@ func (k *KEK) Wrap(_ context.Context, dek []byte) (string, []byte, error) {
 	}
 	keyID, priv := k.current, k.keys[k.current]
 	k.mu.RUnlock()
+	if priv == nil {
+		return "", nil, errors.New("kekhpke: no current key")
+	}
 	wrapped, err := wrap(priv.PublicKey(), keyID, dek)
 	return keyID, wrapped, err
 }

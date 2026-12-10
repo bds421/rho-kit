@@ -10,8 +10,11 @@ import (
 // It moves values from one kind of KEK to another, such as from a
 // symmetric key to an asymmetric one (crypto/envelope/kekhpke): a process
 // reads what an older KEK sealed while [RewrapColumn] moves it under
-// current. Every KEK authenticates its own wraps, so trying the next one
-// opens nothing the first refused for tampering.
+// current. Each KEK must authenticate its own wraps (the KEK contract,
+// crypto/envelope/kektest), so trying the next one opens nothing the first
+// refused for tampering; every older KEK sees each wrap current refused.
+// Name current's keys apart from the older KEKs' keys: RewrapColumn takes
+// a value whose key ID is current's as moved already.
 //
 // It panics if current or an older KEK is nil.
 func WithOlder(current KEK, older ...KEK) KEK {
