@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.91.0 h1:SAl6czepotoFKHc81QoiUppSPsn7qW3WDxZzUe2EesY=
-github.com/bds421/rho-kit/core/v2 v2.91.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/observability/v2 v2.91.0 h1:eueqxU074K70VMe40/LtECsFWM5BlfLD15xlIvRN+O8=
-github.com/bds421/rho-kit/observability/v2 v2.91.0/go.mod h1:nU1wSakVlFQ7hGDKkz9LWw/sYuI0Gx6mCAKYor6i2Vc=
+github.com/bds421/rho-kit/core/v2 v2.92.0 h1:HM8O9+RtFo33N2cfQsOgMWw8l8sYuCm9jphg4RXuJvI=
+github.com/bds421/rho-kit/core/v2 v2.92.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/observability/v2 v2.92.0 h1:kXNqzZHl6CE70IGSXPtw7LpfNcdWRmsoX5ji+pLu+rg=
+github.com/bds421/rho-kit/observability/v2 v2.92.0/go.mod h1:rzsVKQpRbAoGaM2p6ix9dHSjj4wXaXVK71c2M8TZQdQ=
 github.com/bds421/rho-mclock v0.3.0 h1:q7MoFTjPddDtd0m4B7Ylqy63NP3tL9W7DGrj32CYgU0=
 github.com/bds421/rho-mclock v0.3.0/go.mod h1:3fqGktCVyUwDfvatRY2+KPB6k5sVSpHQZrJOrZgSZrU=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=

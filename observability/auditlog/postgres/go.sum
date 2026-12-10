@@ -1,9 +1,9 @@
-github.com/bds421/rho-kit/core/v2 v2.91.0 h1:SAl6czepotoFKHc81QoiUppSPsn7qW3WDxZzUe2EesY=
-github.com/bds421/rho-kit/core/v2 v2.91.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.91.0 h1:0GzoQw8RffLe08JBqN1UmM8RBa2K4flvWsqb+uJqz0U=
-github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.91.0/go.mod h1:Dtuz6wtmdEFrrgF+l+CsdJQr4He14bk+wI7VPgMaghU=
-github.com/bds421/rho-kit/observability/v2 v2.91.0 h1:eueqxU074K70VMe40/LtECsFWM5BlfLD15xlIvRN+O8=
-github.com/bds421/rho-kit/observability/v2 v2.91.0/go.mod h1:nU1wSakVlFQ7hGDKkz9LWw/sYuI0Gx6mCAKYor6i2Vc=
+github.com/bds421/rho-kit/core/v2 v2.92.0 h1:HM8O9+RtFo33N2cfQsOgMWw8l8sYuCm9jphg4RXuJvI=
+github.com/bds421/rho-kit/core/v2 v2.92.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.92.0 h1:x26m8PFyn9iAdTZHkdM5oS6jMxAfZZe02rz9dNuOh+g=
+github.com/bds421/rho-kit/infra/sqldb/pgx/v2 v2.92.0/go.mod h1:lOdQXS9dgHHu78qakpJ181p9qjHD4rv5O5yjJUcO89Y=
+github.com/bds421/rho-kit/observability/v2 v2.92.0 h1:kXNqzZHl6CE70IGSXPtw7LpfNcdWRmsoX5ji+pLu+rg=
+github.com/bds421/rho-kit/observability/v2 v2.92.0/go.mod h1:rzsVKQpRbAoGaM2p6ix9dHSjj4wXaXVK71c2M8TZQdQ=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
