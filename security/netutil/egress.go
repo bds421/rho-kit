@@ -72,6 +72,7 @@ type egressConfig struct {
 	roots        *x509.CertPool
 	maxResponse  int64
 	userAgent    string
+	breaker      *EgressBreaker
 }
 
 // EgressOption configures [NewEgressClient] and [EgressDialer].
@@ -197,10 +198,11 @@ func collectEgress(opts []EgressOption) *egressConfig {
 // a listed host. No proxy from the environment, so the guard sees the
 // target. Redirects are bounded, never go from https to http, never lead
 // from a host not listed into a listed one, and lose the headers of
-// [WithEgressStripOnRedirect] on another host.
+// [WithEgressStripOnRedirect] on another host. [WithEgressBreaker] pauses
+// the calls to a host that keeps failing.
 func NewEgressClient(opts ...EgressOption) *http.Client {
 	c := collectEgress(opts)
-	t := egressTransport{c: c, public: c.transport(false), listed: c.transport(true)}
+	t := egressTransport{c: c, public: c.transport(false), listed: c.transport(true), breakers: c.newEgressBreakers()}
 	return &http.Client{Transport: t, CheckRedirect: c.checkRedirect, Timeout: c.timeout}
 }
 

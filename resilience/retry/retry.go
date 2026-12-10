@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"runtime/debug"
 	"time"
 
@@ -43,8 +44,21 @@ type Policy struct {
 	Factor float64
 
 	// Jitter adds ±Jitter fraction of randomness to each delay.
-	// 0.25 means ±25%. Zero disables jitter.
+	// 0.25 means ±25%. Zero disables jitter. FullJitter replaces it.
 	Jitter float64
+
+	// FullJitter draws each backoff delay at random from zero up to the
+	// exponential delay of its attempt ("full jitter") instead of
+	// jittering ±Jitter around it: the retries of many callers that
+	// failed together, such as the deliveries an outage of their receiver
+	// held back, spread over the whole interval rather than coming back
+	// at once. Jitter is ignored. A wait the failure asks for
+	// (DelayOverride, [StatusError]) is taken as given, not drawn.
+	FullJitter bool
+
+	// Rand draws a duration in [0, n) for FullJitter; nil uses
+	// math/rand/v2. Tests set it for a deterministic sequence.
+	Rand func(n time.Duration) time.Duration
 
 	// StableReset (also known as "stability detection threshold") resets the
 	// delay to BaseDelay when the function ran for at least this duration
@@ -77,7 +91,8 @@ type Policy struct {
 	// DelayOverride, if set, can replace the computed exponential delay
 	// based on the failing error — typically used to honor a server's
 	// Retry-After header. Return zero from the callback to fall back
-	// to the policy's exponential delay.
+	// to the Retry-After of a [StatusError] in err, then to the policy's
+	// exponential delay. Either wait is capped at MaxDelay.
 	DelayOverride func(err error) time.Duration
 
 	// Logger receives diagnostic events from Do/DoWith — RetryIf /
@@ -206,6 +221,10 @@ func WithJitter(f float64) Option {
 	}
 	return func(p *Policy) { p.Jitter = f }
 }
+
+// WithFullJitter draws each backoff delay at random from zero up to the
+// exponential delay of its attempt; see [Policy.FullJitter].
+func WithFullJitter() Option { return func(p *Policy) { p.FullJitter = true } }
 
 // WithStableReset enables stability detection: if the function runs for at
 // least d before failing, the delay resets to BaseDelay.
@@ -412,11 +431,9 @@ func evaluateRetry(
 		return 0, retryPlanStopMaxRetries
 	}
 
-	wait = bo.NextBackOff()
-	if p.DelayOverride != nil {
-		if override := callDelayOverride(logger, component, p.DelayOverride, err); override > 0 {
-			wait = override
-		}
+	wait = p.spread(bo.NextBackOff())
+	if override := askedDelay(logger, component, p, err); override > 0 {
+		wait = override
 	}
 	// Clamp post-jitter backoff and hostile/unbounded Retry-After-style
 	// overrides to MaxDelay so a peer cannot stall the retry loop and
@@ -463,6 +480,21 @@ func callDelayOverride(logger *slog.Logger, component string, fn func(error) tim
 	return fn(err)
 }
 
+// askedDelay is the wait the failure asks for: p.DelayOverride's when
+// positive, else the Retry-After of a [StatusError] in err; zero when
+// neither asks.
+func askedDelay(logger *slog.Logger, component string, p Policy, err error) time.Duration {
+	if p.DelayOverride != nil {
+		if override := callDelayOverride(logger, component, p.DelayOverride, err); override > 0 {
+			return override
+		}
+	}
+	if se, ok := errors.AsType[*StatusError](err); ok && se.RetryAfter > 0 {
+		return se.RetryAfter
+	}
+	return 0
+}
+
 func callOnRetry(logger *slog.Logger, component string, fn func(error, int, time.Duration), err error, attempt int, delay time.Duration) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -482,7 +514,8 @@ func callOnRetry(logger *slog.Logger, component string, fn func(error, int, time
 // for attempts beyond the backoff sequence. When Jitter > 0 (e.g. the 0.25
 // used by DefaultPolicy and WorkerPolicy) each returned delay is randomized
 // within ±Jitter of that interval, so Delay is not deterministic and should
-// not be relied on for fixed scheduling. Negative attempts are clamped to 0.
+// not be relied on for fixed scheduling. With FullJitter it is drawn from
+// zero up to that interval. Negative attempts are clamped to 0.
 func (p Policy) Delay(attempt int) time.Duration {
 	mustValidatePolicy("retry: Policy.Delay", p)
 	if attempt < 0 {
@@ -494,9 +527,23 @@ func (p Policy) Delay(attempt int) time.Duration {
 		wait = bo.NextBackOff()
 	}
 	if wait == 0 {
-		return p.BaseDelay
+		wait = p.BaseDelay
 	}
-	return clampDelay(wait, p.MaxDelay)
+	return p.spread(clampDelay(wait, p.MaxDelay))
+}
+
+// spread applies FullJitter to the exponential delay d: a draw from zero
+// up to d, both included. Without FullJitter it returns d.
+func (p Policy) spread(d time.Duration) time.Duration {
+	if !p.FullJitter || d <= 0 {
+		return d
+	}
+	draw := p.Rand
+	if draw == nil {
+		draw = rand.N[time.Duration]
+	}
+	// A Rand outside [0, n) is held to the interval rather than trusted.
+	return min(max(draw(d+1), 0), d)
 }
 
 func doWithPolicy(ctx context.Context, p Policy, fn func(ctx context.Context) error) (retErr error) {
@@ -569,19 +616,21 @@ func doWithPolicy(ctx context.Context, p Policy, fn func(ctx context.Context) er
 // goroutine, or create a separate Backoff per goroutine.
 type Backoff struct {
 	bo *backoff.ExponentialBackOff
+	p  Policy
 }
 
 // NewBackoff creates a Backoff configured from the policy's parameters.
 // Call Next() to get successive delays and Reset() to restart the sequence.
 func (p Policy) NewBackoff() *Backoff {
 	mustValidatePolicy("retry: Policy.NewBackoff", p)
-	return &Backoff{bo: newBackOff(p)}
+	return &Backoff{bo: newBackOff(p), p: p}
 }
 
 // Next returns the next backoff delay in the sequence, clamped to
-// the policy's MaxDelay so post-jitter values never exceed the cap.
+// the policy's MaxDelay so post-jitter values never exceed the cap,
+// and drawn from zero up to it under FullJitter.
 func (b *Backoff) Next() time.Duration {
-	return clampDelay(b.bo.NextBackOff(), b.bo.MaxInterval)
+	return b.p.spread(clampDelay(b.bo.NextBackOff(), b.bo.MaxInterval))
 }
 
 // Reset restarts the backoff sequence from the initial delay.
@@ -601,6 +650,9 @@ func newBackOff(p Policy) *backoff.ExponentialBackOff {
 	bo.MaxInterval = p.MaxDelay
 	bo.Multiplier = p.Factor
 	bo.RandomizationFactor = p.Jitter
+	if p.FullJitter {
+		bo.RandomizationFactor = 0 // spread draws the whole delay instead
+	}
 	return bo
 }
 

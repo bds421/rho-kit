@@ -16,7 +16,8 @@
 - `Execute(fn func() error)` — synchronous call. Returns `ErrCircuitOpen` if the breaker is tripped (fast-fail, no call to fn).
 - `ExecuteCtx(ctx, fn func(ctx) error)` — same with context propagation; cancelled ctx short-circuits.
 - `State()` — string label for observability.
-- A **nil receiver is a no-op** — `Execute`/`ExecuteCtx` call fn directly. Composes naturally when breaker wiring is optional.
+- `NewKeyed(threshold, cooldown, maxKeys, opts...)` — a breaker per key (each host or receiver a client calls), made on first use with shared options; `ExecuteCtx(ctx, key, fn)`, `Breaker(key)`, `Len()`. Past `maxKeys` the closed breakers are dropped first.
+- A **nil receiver panics**, so missing wiring fails fast instead of running a dependency unguarded.
 
 ## Common mistakes
 

@@ -5,13 +5,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/bds421/rho-kit/resilience/v2/circuitbreaker"
 )
 
 // egressTransport checks every request, the first and each redirect,
-// before it is sent, and sends it through the pool of its verdict.
+// before it is sent, and sends it through the pool of its verdict and,
+// with [WithEgressBreaker], the breaker of its host.
 type egressTransport struct {
 	c              *egressConfig
 	public, listed http.RoundTripper
+	breakers       *circuitbreaker.Keyed
 }
 
 func (t egressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -30,7 +34,7 @@ func (t egressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if listed {
 		next = t.listed
 	}
-	resp, err := next.RoundTrip(req)
+	resp, err := t.roundTrip(next, req)
 	if err != nil {
 		return nil, err
 	}

@@ -513,3 +513,24 @@ func TestSend_BlocksRedirectToNonHTTPS(t *testing.T) {
 	})
 	require.Error(t, err, "redirect to non-https must be refused")
 }
+
+func TestSend_WaitsTheRetryAfterUpToMaxDelay(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	p := fastRetryPolicy()
+	p.MaxRetries = 1
+	p.MaxDelay = 2 * time.Millisecond
+	var delays []time.Duration
+	p.OnRetry = func(_ error, _ int, delay time.Duration) { delays = append(delays, delay) }
+	d := newDispatcher(t, srv.Client(), webhook.WithRetryPolicy(p))
+
+	err := d.Send(context.Background(), webhook.Delivery{URL: srv.URL})
+	se, ok := errors.AsType[*retry.StatusError](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, http.StatusServiceUnavailable, se.Status)
+	require.Equal(t, 120*time.Second, se.RetryAfter)
+	require.Equal(t, []time.Duration{2 * time.Millisecond}, delays, "the Retry-After, capped at MaxDelay, not the 1ms backoff")
+}

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bds421/rho-kit/core/v2/id"
 	"github.com/bds421/rho-kit/crypto/v2/signing"
@@ -318,7 +319,8 @@ func (d *Dispatcher) attempt(ctx context.Context, del Delivery, signature string
 		_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
 		_ = resp.Body.Close()
 	}()
-	return d.outcome(del, resp.StatusCode)
+	retryAfter, _ := httpx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	return d.outcome(del, resp.StatusCode, retryAfter)
 }
 
 // deliveryRequest builds the signed POST of one delivery.
@@ -346,8 +348,10 @@ func (d *Dispatcher) deliveryRequest(ctx context.Context, del Delivery, signatur
 }
 
 // outcome classifies the receiver's status: nil on 2xx, retryable on
-// transient pressure and 5xx, permanent otherwise.
-func (d *Dispatcher) outcome(del Delivery, status int) error {
+// transient pressure and 5xx, permanent otherwise. A retryable one is a
+// retry.StatusError with the answer's Retry-After, which the retry
+// policy waits instead of its backoff (at most its MaxDelay).
+func (d *Dispatcher) outcome(del Delivery, status int, retryAfter time.Duration) error {
 	log := func(level slog.Level, msg string) {
 		d.logger.Log(context.Background(), level, msg,
 			slog.String("url", logURL(del.URL)),
@@ -362,10 +366,9 @@ func (d *Dispatcher) outcome(del Delivery, status int) error {
 		return nil
 	case retry.RetryableStatus(status):
 		// 408 / 429 are transient receiver pressure, 5xx a failing
-		// receiver: retry (honour Retry-After at the policy layer via
-		// retry.DoWith; we only classify retryability).
+		// receiver: retry, after the Retry-After the receiver asked for.
 		log(slog.LevelWarn, "webhook rate-limited, timed out or 5xx; will retry")
-		return retryable(err)
+		return retryable(fmt.Errorf("webhook: receiver returned %w", &retry.StatusError{Status: status, RetryAfter: retryAfter}))
 	case status >= 300 && status < 400:
 		// Redirect responses that survived CheckRedirect are permanent —
 		// retrying will observe the same 3xx. Do not mislabel as 4xx.

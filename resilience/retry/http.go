@@ -1,8 +1,10 @@
 package retry
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -13,17 +15,33 @@ func RetryableStatus(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
+// StatusError is an HTTP answer outside 2xx as an error, with the wait
+// its Retry-After header asked for (httpx.ParseRetryAfter reads one);
+// zero without one. Do, DoWith, Loop and [Policy.AfterHTTP] wait a
+// positive RetryAfter, at most MaxDelay, instead of the backoff unless
+// DelayOverride gives a wait; AfterHTTP called with status 0 takes
+// Status from it. Wrap it to add context; errors.As finds it.
+type StatusError struct {
+	Status     int
+	RetryAfter time.Duration
+}
+
+// Error says the status alone, for the caller to wrap with its context.
+func (e *StatusError) Error() string { return "HTTP status " + strconv.Itoa(e.Status) }
+
 // AfterHTTP decides what follows attempt number attempt (1 for the first)
 // at an HTTP endpoint, for work that is retried by scheduling it again
 // rather than by waiting in place: a leased delivery or import whose next
-// attempt time is stored. status is the answer's, 0 when none came; err is
-// the failure, nil for an answer.
+// attempt time is stored. status is the answer's, 0 when none came (or
+// the one a [StatusError] in err carries); err is the failure, nil for an
+// answer.
 //
 // It returns retry=false when nothing follows: a 2xx answer (done), a final
 // one (another 4xx, a 3xx), an error p.RetryIf refuses (with no answer), or
 // an attempt past p.MaxRetries (negative: unlimited). Otherwise it returns
 // the delay before the next attempt: p.DelayOverride's for err when
-// positive (a Retry-After), else the backoff for this attempt, at most
+// positive, else the Retry-After of a [StatusError] in err when positive,
+// else the backoff for this attempt (drawn under FullJitter), at most
 // p.MaxDelay. An attempt cut short by its lease ending fails with
 // context.DeadlineExceeded and no answer, which is retried like a timeout
 // unless p.RetryIf refuses it. MaxElapsedTime, StableReset and OnRetry do
@@ -33,6 +51,9 @@ func (p Policy) AfterHTTP(attempt, status int, err error) (delay time.Duration, 
 	logger := p.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if se, ok := errors.AsType[*StatusError](err); ok && status == 0 {
+		status = se.Status
 	}
 	switch {
 	case status >= 200 && status < 300:
@@ -46,11 +67,10 @@ func (p Policy) AfterHTTP(attempt, status int, err error) (delay time.Duration, 
 	case p.MaxRetries >= 0 && attempt > p.MaxRetries:
 		return 0, false
 	}
-	delay = p.Delay(max(attempt-1, 0))
-	if p.DelayOverride != nil && err != nil {
-		if override := callDelayOverride(logger, "retry", p.DelayOverride, err); override > 0 {
-			delay = override
+	if err != nil {
+		if asked := askedDelay(logger, "retry", p, err); asked > 0 {
+			return clampDelay(asked, p.MaxDelay), true
 		}
 	}
-	return clampDelay(delay, p.MaxDelay), true
+	return p.Delay(max(attempt-1, 0)), true
 }

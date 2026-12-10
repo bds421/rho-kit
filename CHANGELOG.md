@@ -44,6 +44,41 @@
   `lifecycle.StopBudget(soft+hard)` gives it that long to stop instead of
   its share of the runner's stop timeout (at most 5 s).
 
+### resilience/retry
+
+- **feat: full jitter.** `Policy.FullJitter` (`WithFullJitter()`) draws each
+  delay of `Delay`, `NewBackoff`, `AfterHTTP`, `Do`, `DoWith` and `Loop` from
+  zero up to the backoff instead of ±`Jitter` around it, so the retries of
+  many callers that failed together spread out. `Policy.Rand` replaces the
+  random source, for tests. Without it the jitter is unchanged.
+- **feat: an HTTP answer's Retry-After.** `StatusError{Status, RetryAfter}`
+  is an answer outside 2xx as an error; `Do`, `DoWith`, `Loop` and
+  `AfterHTTP` wait its Retry-After (at most `MaxDelay`) instead of the
+  backoff unless `DelayOverride` gives a wait, and `AfterHTTP` called with
+  status 0 takes the status from it.
+
+### resilience/circuitbreaker
+
+- **feat: a breaker per key.** `NewKeyed(threshold, cooldown, maxKeys,
+  opts...)` keeps one breaker per key (each host a client calls), at most
+  `maxKeys`, dropping closed ones first.
+
+### security/netutil
+
+- **feat: a circuit breaker per host for the egress client.**
+  `WithEgressBreaker(EgressBreaker{Threshold, Cooldown, MaxHosts, Key})`
+  pauses the calls to a host after it failed several in a row (no answer,
+  408 or 5xx; not 429, a refused or a canceled call): they fail at once
+  with `ErrEgressHostDown` until its cooldown ends. `Key` keys the breakers
+  by something other than the host and port, such as an owner and URL.
+
+### httpx/webhook
+
+- **fix: a retried delivery waits the receiver's Retry-After.** A 408, 429
+  or 5xx is a `retry.StatusError` with the answer's Retry-After, which the
+  retry policy waits instead of its backoff, at most its `MaxDelay`. The
+  error reads `webhook: receiver returned HTTP status 503`.
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml

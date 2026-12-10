@@ -729,6 +729,14 @@ from https to http, never lead from a host not listed into a listed one, and
 drop the headers named by `WithEgressStripOnRedirect(prefixes...)` on another
 host. `WithEgressMaxResponse(n)` fails a body read past n bytes with
 `ErrEgressResponseTooLarge`; every refusal wraps `ErrEgressRefused`.
+`WithEgressBreaker(netutil.EgressBreaker{Threshold, Cooldown, MaxHosts, Key})`
+keeps a circuit breaker per host (`circuitbreaker.Keyed`; defaults 5 failures
+in a row, one minute, 1024 hosts): no answer or a 408 or 5xx is a failure; a
+429, a refused call and a canceled one are not; while a host's breaker is open
+its calls fail at once with `ErrEgressHostDown` (also
+`circuitbreaker.ErrCircuitOpen`). `Key` replaces the host and port as what a
+breaker guards (an owner and URL from the request's context, so one owner's
+failing endpoint on a shared host pauses no one else's; empty: no breaker).
 `EgressDialer(opts...)` is the guarded DialContext alone. In tests,
 `WithEgressNetworks(127.0.0.0/8)` lets a loopback server stand for a public
 host and `WithEgressRootCAs` trusts its certificate.
@@ -737,6 +745,7 @@ host and `WithEgressRootCAs` trusts its certificate.
 client := netutil.NewEgressClient(
     netutil.WithEgressHosts(allowlist.Allowed), // host and port an admin listed
     netutil.WithEgressStripOnRedirect("X-Example-"),
+    netutil.WithEgressBreaker(netutil.EgressBreaker{}), // pause a host that keeps failing
 )
 ```
 

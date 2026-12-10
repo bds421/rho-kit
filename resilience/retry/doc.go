@@ -4,6 +4,12 @@
 // services, with helpers for single-shot retries (Do/DoWith) and resilient loops (Loop).
 // Use RetryIfNotPermanent to avoid retrying apperror.Permanent failures.
 //
+// Policy.FullJitter draws each delay from zero up to the backoff instead of
+// jittering around it, which spreads the retries of many callers that
+// failed together. A StatusError in the failure carries an HTTP answer's
+// Retry-After, which Do, DoWith, Loop and Policy.AfterHTTP wait instead of
+// the backoff, at most MaxDelay.
+//
 // Observability:
 //   - Policy.Metrics wires built-in Prometheus collectors
 //     (retry_outcomes_total counter, retry_attempts histogram) keyed

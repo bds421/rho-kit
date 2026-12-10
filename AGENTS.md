@@ -153,8 +153,8 @@ row you start from:
 | Call another module's service inside a transaction on the same connection; fail a test that takes a second connection inside one | `infra/sqldb/pgx` (`Pool.InTx` nests as a savepoint, `Pool.Querier(ctx)` as sqlc's DBTX, `TxFromContext` for River's `InsertTx`, `BeforeCommit` and `BeforeCommitLast` for work right before COMMIT, `AfterEnd` for work after it, `Config.RefuseNestedAcquire`) | [database](docs/ai/sqldb.md) |
 | Retry only the database errors that pass, set aside work that fails on its own data | `infra/sqldb/pgx.IsTransient` (context ended, connection, timeout, never sent, SQLSTATE classes 08, 40, 53, 57, 58) | [database](docs/ai/sqldb.md) |
 | Route reads to Postgres replicas (primary + N replicas, round-robin, auto failover) | `infra/sqldb/readreplica` (RoutingPool, `Acquire(..., WithReadOnly())`) | [database](docs/ai/sqldb.md) |
-| Retry transient failures | `resilience/retry` | [resilience](docs/ai/resilience.md) |
-| Protect against cascading failure | `resilience/circuitbreaker` | [resilience](docs/ai/resilience.md) |
+| Retry transient failures, with full jitter and an HTTP answer's Retry-After | `resilience/retry` (`Policy.FullJitter`, `StatusError{Status, RetryAfter}`) | [resilience](docs/ai/resilience.md) |
+| Protect against cascading failure; a breaker per host or key, bounded | `resilience/circuitbreaker` (`NewKeyed`) | [resilience](docs/ai/resilience.md) |
 | Seal a credential or token at rest, bound to its record | `crypto/envelope.NewBox` over `crypto/envelope/kekstatic` or a KMS adapter | [security](docs/ai/security.md) |
 | Rotate a sealing key without losing what it sealed | `kekstatic.KEK.AddKey`/`Rotate`, `envelope.KeyID`, `Encryptor.Rewrap` | [security](docs/ai/security.md) |
 | Sign/verify webhooks (HMAC) | `crypto/signing` | [security](docs/ai/security.md) |
@@ -166,7 +166,7 @@ row you start from:
 | Obtain outbound OAuth client-credentials token | `auth/oauth2.NewClientCredentials` (lifecycle component; deadline-safe serialized refresh + health/metrics) | [security](docs/ai/security.md) |
 | Read the canonical authenticated principal | `security/identity` (`FromContext`; mapped verified claims only) | [security](docs/ai/security.md) |
 | mTLS between services | `security/netutil` | [security](docs/ai/security.md) |
-| Prevent SSRF | `security/netutil` (`NewEgressClient` for URLs callers name: connect-time guard, host-and-port allowlist into internal ranges, safe redirects) | [security](docs/ai/security.md) |
+| Prevent SSRF; pause a called host that keeps failing | `security/netutil` (`NewEgressClient` for URLs callers name: connect-time guard, host-and-port allowlist into internal ranges, safe redirects; `WithEgressBreaker` a circuit breaker per host) | [security](docs/ai/security.md) |
 | Validate structs | `core/validate` | [utilities](docs/ai/utilities.md) |
 | Cursor pagination | `httpx/pagination` | [utilities](docs/ai/utilities.md) |
 | Typed application errors | `core/apperror` | [utilities](docs/ai/utilities.md) |

@@ -17,9 +17,10 @@
 - `Do(ctx, fn, opts...)` — uses `DefaultPolicy()` (3 retries, 1s base, 30s cap, exponential).
 - `DoWith(ctx, base, fn, opts...)` — start from an explicit policy.
 - `Loop(ctx, logger, component, fn, opts...)` — restart-on-error worker, uses `WorkerPolicy()` defaults (unlimited retries, longer backoff, stable-cycle reset).
-- `Policy.AfterHTTP(attempt, status, err) (delay, retry)` — for retries scheduled by a stored next-attempt time: 2xx done, 408/429/5xx back off, other answers final, no answer per `RetryIf`, past `MaxRetries` stop. `RetryableStatus(status)` is the status rule alone.
+- `Policy.AfterHTTP(attempt, status, err) (delay, retry)` — for retries scheduled by a stored next-attempt time: 2xx done, 408/429/5xx back off, other answers final, no answer per `RetryIf`, past `MaxRetries` stop. `RetryableStatus(status)` is the status rule alone. A `*StatusError{Status, RetryAfter}` in err makes it (and `Do`/`DoWith`/`Loop`) wait the Retry-After, at most `MaxDelay`.
+- `Policy.FullJitter` / `WithFullJitter()` — each delay drawn from zero up to the backoff instead of ±`Jitter` around it; `Policy.Rand` makes the draw deterministic in tests.
 - `WithMaxRetries(n)` — 0 means "no retries (run once)", negative means "unlimited".
-- `WithBaseDelay`, `WithMaxDelay`, `WithFactor`, `WithJitter`, `WithMaxElapsedTime`, `WithStableReset`, `WithDelayOverride`, `WithRetryIf`, `WithOnRetry`.
+- `WithBaseDelay`, `WithMaxDelay`, `WithFactor`, `WithJitter`, `WithFullJitter`, `WithMaxElapsedTime`, `WithStableReset`, `WithDelayOverride`, `WithRetryIf`, `WithOnRetry`.
 
 ## Common mistakes
 

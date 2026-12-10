@@ -19,8 +19,10 @@ to `httpx/middleware/signedrequest` (receiver).
 ## Retry semantics
 
 - Transport error → retryable
-- HTTP 5xx → retryable
-- HTTP 4xx → permanent (receiver said "your fault — don't retry")
+- HTTP 408, 429 and 5xx → retryable, as a `retry.StatusError` carrying the
+  answer's Retry-After, which the policy waits instead of its backoff (at
+  most `MaxDelay`)
+- other HTTP 4xx and 3xx → permanent (receiver said "your fault — don't retry")
 - HTTP 2xx → success
 - ctx cancellation → halts loop immediately
 

@@ -3,6 +3,8 @@
 // It wraps github.com/sony/gobreaker with custom defaults and a small surface:
 // Execute runs a call, ErrCircuitOpen indicates short-circuiting, and
 // WithPermanentSuccess avoids tripping on apperror.Permanent failures.
+// Keyed holds one breaker per key (each host a client calls), at most a
+// bound of them.
 //
 // Observability:
 //   - WithMetrics wires built-in Prometheus counters

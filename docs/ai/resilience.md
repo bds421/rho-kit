@@ -68,6 +68,8 @@ retry.Loop(ctx, logger, "email-consumer", func(ctx context.Context) error {
 | `WithMaxDelay(d)` | Delay cap |
 | `WithFactor(f)` | Exponential multiplier |
 | `WithJitter(f)` | ±fraction (0.25 = ±25%) |
+| `WithFullJitter()` | Each delay drawn from zero up to the backoff ("full jitter"; replaces `Jitter`; `Policy.Rand` makes it deterministic in tests) |
+| `WithDelayOverride(fn)` | Wait `fn(err)` instead of the backoff when positive (capped at `MaxDelay`) |
 | `WithStableReset(d)` | Reset counter if fn ran this long before failing |
 | `WithRetryIf(fn)` | Predicate — return false to stop retrying |
 | `WithOnRetry(fn)` | Callback per retry (logging, metrics) |
@@ -91,12 +93,26 @@ delay, again := policy.AfterHTTP(d.Attempts, status, err)
 if again { d.NextAttemptAt = now.Add(delay) } else { d.NextAttemptAt = nil }
 ```
 
-2xx is done; 408, 429 and 5xx back off (`Delay(attempt-1)`, a positive
-`DelayOverride` such as Retry-After, both capped at `MaxDelay`); other
-answers are final; with no answer `RetryIf` decides (an attempt its lease cut
-short fails with `context.DeadlineExceeded` and is retried); an attempt past
-`MaxRetries` stops. `retry.RetryableStatus(status)` is the status rule alone,
+2xx is done; 408, 429 and 5xx back off (`Delay(attempt-1)`, drawn from zero
+up to it under `FullJitter`; a positive `DelayOverride`, else the
+`RetryAfter` of a `retry.StatusError` in err, is waited as given; all capped
+at `MaxDelay`); other answers are final; with no answer `RetryIf` decides
+(an attempt its lease cut short fails with `context.DeadlineExceeded` and is
+retried); an attempt past `MaxRetries` stops. `retry.RetryableStatus(status)` is the status rule alone,
 which `httpx/webhook` uses too.
+
+An HTTP client reports an answer outside 2xx as
+`&retry.StatusError{Status, RetryAfter}` (`httpx.ParseRetryAfter` reads the
+header; `httpx/webhook` returns one): `Do`, `DoWith`, `Loop` and `AfterHTTP`
+then wait the Retry-After instead of the backoff, and `AfterHTTP(attempt, 0,
+err)` takes the status from it. Retries that many callers start at once
+(deliveries an outage held back) spread best with `FullJitter`:
+
+```go
+policy := retry.Policy{MaxRetries: 5, BaseDelay: 30 * time.Second, MaxDelay: time.Hour, Factor: 2, FullJitter: true}
+wait, _ := httpx.ParseRetryAfter(resp.Header.Get("Retry-After"), now)
+delay, again := policy.AfterHTTP(d.Attempts, 0, &retry.StatusError{Status: resp.StatusCode, RetryAfter: wait})
+```
 
 ## Circuit Breaker
 
@@ -132,14 +148,27 @@ cb.StateValue() // typed State constant
 | `WithOnStateChange(fn)` | Callback on state transitions |
 | `WithIsSuccessful(fn)` | Custom success predicate |
 | `WithPermanentSuccess()` | Treat `apperror.Permanent` as success |
+| `WithIsExcluded(fn)` | Errors that are neither success nor failure (default: `context.Canceled`) |
 
-### Nil Safety
+### A Breaker per Key
 
-`nil` circuit breaker is safe — `Execute` passes through:
+A client that calls many dependencies (each host of an egress client, each
+receiver of webhooks) keeps one breaker per key, so one failing dependency
+pauses only its own calls:
+
 ```go
-var cb *circuitbreaker.CircuitBreaker // nil
-err := cb.Execute(fn) // calls fn directly
+breakers := circuitbreaker.NewKeyed(5, time.Minute, 1024) // threshold, cooldown, at most 1024 keys
+err := breakers.ExecuteCtx(ctx, host, func(ctx context.Context) error { return call(ctx, host) })
 ```
+
+Every key's breaker shares the options; a key never becomes a metric label.
+Past the bound a new key drops the closed breakers first, and only when all
+are open, one open one. `security/netutil.WithEgressBreaker` builds on it.
+
+### Nil Receiver
+
+A nil `*CircuitBreaker` panics on every method, so missing wiring fails
+fast instead of running a dependency unguarded.
 
 ## Combined Pattern
 
