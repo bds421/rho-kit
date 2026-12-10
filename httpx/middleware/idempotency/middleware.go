@@ -20,7 +20,6 @@ import (
 
 	"github.com/bds421/rho-kit/core/v2/redact"
 	idem "github.com/bds421/rho-kit/data/v2/idempotency"
-	"github.com/bds421/rho-kit/httpx/v2"
 )
 
 // Middleware deduplicates requests by the Idempotency-Key header.
@@ -103,11 +102,15 @@ func (g *guard) serve(w http.ResponseWriter, r *http.Request, next http.Handler)
 			next.ServeHTTP(w, r)
 			return
 		}
-		httpx.WriteError(w, http.StatusBadRequest, "idempotency key is required exactly once")
+		reason := ReasonKeyMissing
+		if len(r.Header.Values(g.cfg.header)) > 0 {
+			reason = ReasonKeyInvalid
+		}
+		g.refuse(w, r, http.StatusBadRequest, reason, "idempotency key is required exactly once")
 		return
 	}
 	if strings.Contains(rawKey, ",") || idem.ValidateKey(rawKey) != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "idempotency key is invalid")
+		g.refuse(w, r, http.StatusBadRequest, ReasonKeyInvalid, "idempotency key is invalid")
 		return
 	}
 	s, ok := g.requestSlot(w, r, rawKey)
@@ -138,13 +141,13 @@ func (g *guard) requestSlot(w http.ResponseWriter, r *http.Request, rawKey strin
 	// false) do not collide on the same body+key.
 	key, err := fingerprintKey(r, rawKey, userID, g.cfg.semanticHeaders)
 	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest,
+		g.refuse(w, r, http.StatusBadRequest, ReasonHeaderInvalid,
 			"configured semantic idempotency headers are required exactly once")
 		return slot{}, false
 	}
 	s := slot{key: key, rawKey: rawKey}
 	if g.cfg.fingerprintBody {
-		s.fingerprint, ok = fingerprintRequestBody(w, r)
+		s.fingerprint, ok = g.fingerprintRequestBody(w, r)
 	}
 	return s, ok
 }
@@ -162,11 +165,11 @@ func (g *guard) userID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	// anonymous (or extractor-failed) caller and replay the previous
 	// response body via the same key.
 	if !ok || userID == "" {
-		httpx.WriteError(w, http.StatusBadRequest, "idempotency requires authenticated request")
+		g.refuse(w, r, http.StatusBadRequest, ReasonUnauthenticated, "idempotency requires authenticated request")
 		return "", false
 	}
 	if err := idem.ValidateKey(userID); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "idempotency requires valid authenticated identity")
+		g.refuse(w, r, http.StatusBadRequest, ReasonUnauthenticated, "idempotency requires valid authenticated identity")
 		return "", false
 	}
 	return userID, true
@@ -177,7 +180,7 @@ func (g *guard) userID(w http.ResponseWriter, r *http.Request) (string, bool) {
 // and returns false when the body cannot be read. A read failure is a
 // client or transport problem (oversized payload, disconnect, truncated
 // upload), not a store error, so it never bumps the store-errors counter.
-func fingerprintRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func (g *guard) fingerprintRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	fp, body, err := readAndFingerprintBody(r)
 	var maxBytesErr *http.MaxBytesError
 	switch {
@@ -185,16 +188,16 @@ func fingerprintRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, boo
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		return fp, true
 	case errors.Is(err, errBodyTooLarge):
-		httpx.WriteError(w, http.StatusRequestEntityTooLarge,
+		g.refuse(w, r, http.StatusRequestEntityTooLarge, ReasonTooLarge,
 			fmt.Sprintf("request body exceeds idempotency fingerprint limit (%d bytes)", maxFingerprintBodySize))
 	case errors.Is(err, errInvalidFingerprintHeader):
-		httpx.WriteError(w, http.StatusBadRequest, "idempotency fingerprint headers are invalid")
+		g.refuse(w, r, http.StatusBadRequest, ReasonHeaderInvalid, "idempotency fingerprint headers are invalid")
 	case errors.As(err, &maxBytesErr):
 		// An upstream maxbody (http.MaxBytesReader) cap below the
 		// fingerprint limit tripped while buffering the body.
-		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "request body exceeds configured maximum size")
+		g.refuse(w, r, http.StatusRequestEntityTooLarge, ReasonTooLarge, "request body exceeds configured maximum size")
 	default:
-		httpx.WriteError(w, http.StatusBadRequest, "could not read request body")
+		g.refuse(w, r, http.StatusBadRequest, ReasonBodyUnreadable, "could not read request body")
 	}
 	return nil, false
 }
@@ -207,9 +210,9 @@ func (g *guard) replayed(w http.ResponseWriter, r *http.Request, s slot, failure
 	cached, fpMismatch, err := g.store.Get(r.Context(), s.key, s.fingerprint)
 	switch {
 	case err != nil:
-		g.storeFailed(w, failure, err, s)
+		g.storeFailed(w, r, failure, err, s)
 	case fpMismatch:
-		g.rejectReuse(w)
+		g.rejectReuse(w, r)
 	case cached != nil:
 		g.metrics().hit()
 		replay(w, cached, g.cfg.replayHeader)
@@ -225,10 +228,10 @@ func (g *guard) lock(w http.ResponseWriter, r *http.Request, s slot) (string, bo
 	token, fpMismatch, locked, err := g.store.TryLock(r.Context(), s.key, s.fingerprint, g.cfg.lockOrCacheTTL())
 	switch {
 	case err != nil:
-		g.storeFailed(w, "idempotency: store TryLock failed", err, s)
+		g.storeFailed(w, r, "idempotency: store TryLock failed", err, s)
 		return "", false
 	case fpMismatch:
-		g.rejectReuse(w)
+		g.rejectReuse(w, r)
 		return "", false
 	case locked:
 		return token, true
@@ -240,19 +243,19 @@ func (g *guard) lock(w http.ResponseWriter, r *http.Request, s slot) (string, bo
 		return "", false
 	}
 	g.metrics().conflict()
-	httpx.WriteError(w, http.StatusConflict, "request already in progress")
+	g.refuse(w, r, http.StatusConflict, ReasonInFlight, "request already in progress")
 	return "", false
 }
 
-func (g *guard) storeFailed(w http.ResponseWriter, msg string, err error, s slot) {
+func (g *guard) storeFailed(w http.ResponseWriter, r *http.Request, msg string, err error, s slot) {
 	g.cfg.logger.Error(msg, redact.Error(err), redact.String("key", s.rawKey))
 	g.metrics().storeError()
-	httpx.WriteError(w, http.StatusInternalServerError, "idempotency store error")
+	g.refuse(w, r, http.StatusInternalServerError, ReasonStoreFailed, "idempotency store error")
 }
 
-func (g *guard) rejectReuse(w http.ResponseWriter) {
+func (g *guard) rejectReuse(w http.ResponseWriter, r *http.Request) {
 	g.metrics().conflict()
-	httpx.WriteError(w, http.StatusUnprocessableEntity,
+	g.refuse(w, r, http.StatusUnprocessableEntity, ReasonReused,
 		"idempotency key reused with a different request body")
 }
 

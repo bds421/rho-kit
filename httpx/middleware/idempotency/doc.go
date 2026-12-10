@@ -13,5 +13,12 @@
 // multi-instance deployments. Never use an in-memory store behind a multi-
 // replica service.
 //
+// The middleware refuses a request itself, without running the handler, when
+// its key is missing or invalid, the user or a fingerprinted header is not
+// usable, the body cannot be read or is too large, the key is in flight or
+// was used for another body, or the store fails. Each refusal is written with
+// the kit's error envelope; [WithRefusal] hands it to the service with its
+// [Reason] instead.
+//
 // asvs: V11.1.2
 package idempotency

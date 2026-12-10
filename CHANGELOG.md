@@ -12,6 +12,16 @@
   passes `postgres.WithNonCriticalHealth()` to keep the previous answer; a
   service that added a critical ping of its own can drop it.
 
+### httpx/middleware/idempotency
+
+- **feat: a service writes the middleware's refusals in its own format.**
+  `WithRefusal(func(w, r, status, reason))` receives each refusal with its
+  `Reason` (`ReasonKeyMissing`, `ReasonKeyInvalid`, `ReasonUnauthenticated`,
+  `ReasonHeaderInvalid`, `ReasonBodyUnreadable`, `ReasonTooLarge`,
+  `ReasonInFlight`, `ReasonReused`, `ReasonStoreFailed`), so a service that
+  answers in RFC 9457 problem details maps each to its own type instead of
+  rewriting the `{error, code}` envelope. Unset, the answers are unchanged.
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml

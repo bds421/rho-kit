@@ -579,6 +579,11 @@ mux.Handle("/api/", idempotency.Middleware(store,
 - Cache write/unlock work after the handler uses a bounded detached context
   that preserves request values such as tenant, trace, and logger data while
   surviving caller cancellation
+- The middleware's own refusals (key missing or invalid, unauthenticated,
+  header invalid, body unreadable or too large, key in flight, key reused,
+  store failed) are written with `httpx.WriteError`; `WithRefusal(func(w, r,
+  status, reason))` hands each to the service with its `Reason`, so a service
+  that answers in RFC 9457 problem details maps each to its own type
 
 ## Path Parameters
 

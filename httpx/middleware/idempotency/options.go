@@ -120,6 +120,8 @@ type config struct {
 	// Default empty: only method, path, query, raw key, and user ID
 	// participate. Configure via [WithSemanticHeaders].
 	semanticHeaders []string
+	// refusal writes the middleware's own refusals; nil means httpx.WriteError.
+	refusal RefusalWriter
 }
 
 // identityResponseHeaders are stripped from cached responses before replay.
