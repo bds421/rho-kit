@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.92.0 — 2026-12-10
+
+### infra/sqldb/pgx
+
+- **feat: a server CA that rolls over is trusted without a restart.**
+  `Config.RootCAs` is called on every TLS handshake, and the server's
+  chain and host name are verified against the pool it returns
+  (`core/tlsclone.PeerVerifier`), so a pool keeps connecting after the
+  database's certificate moved to a CA its process did not know at
+  start. It requires `sslmode=verify-full`.
+
 ## v2.91.0 — 2026-12-10
 
 ### crypto/envelope

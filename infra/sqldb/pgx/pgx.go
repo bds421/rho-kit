@@ -40,6 +40,7 @@ package pgx
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -51,6 +52,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/bds421/rho-kit/core/v2/redact"
+	"github.com/bds421/rho-kit/core/v2/tlsclone"
 )
 
 // Config bundles the pgxpool tuning knobs the kit wants to be opinionated
@@ -78,6 +80,16 @@ type Config struct {
 	// unchanged. Existing pooled connections keep the certificate they
 	// opened with; call [Pool.Reset] after a renewal to replace them early.
 	ClientCertificate func() (*tls.Certificate, error)
+
+	// RootCAs, when set, is called on every TLS handshake, and the server's
+	// chain and host name are verified against the pool it returns, so a
+	// CA the server moves to while the process runs is trusted without a
+	// restart; pass the CAs method of a security/netutil.CertificateSource
+	// that reads the DSN's sslrootcert. It requires sslmode=verify-full,
+	// whose verification it replaces by the same check
+	// (core/tlsclone.PeerVerifier). Existing pooled connections are not
+	// verified again.
+	RootCAs func() (*x509.CertPool, error)
 
 	// PrepareConn, when set, runs every time a connection is taken from the
 	// pool, with the context of the call that takes it. Use it to put
@@ -162,6 +174,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("dsn_configured", c.DSN != ""),
 		slog.Bool("password_provider_configured", c.PasswordProvider != nil),
 		slog.Bool("client_certificate_configured", c.ClientCertificate != nil),
+		slog.Bool("root_cas_configured", c.RootCAs != nil),
 		slog.Bool("allow_plaintext_loopback_for_tests", c.AllowPlaintextLoopbackForTests),
 		slog.Bool("allow_sslmode_require", c.AllowSSLModeRequire),
 		slog.Bool("tracer_configured", c.Tracer != nil),
@@ -245,6 +258,9 @@ func Connect(ctx context.Context, cfg Config) (*Pool, error) {
 	applyPoolDefaults(pcfg, cfg, cfg.DSN)
 	applyPasswordProvider(pcfg, cfg.PasswordProvider)
 	if err := applyClientCertificate(pcfg, cfg.ClientCertificate); err != nil {
+		return nil, err
+	}
+	if err := applyRootCAs(pcfg, cfg.RootCAs); err != nil {
 		return nil, err
 	}
 	if cfg.PrepareConn != nil {
@@ -835,4 +851,32 @@ func isSSLModeKeyBoundary(dsn string, at int) bool {
 	default:
 		return false
 	}
+}
+
+// applyRootCAs verifies the server on every TLS config pgx dials with
+// against the pool roots returns at each handshake. pgx sets the
+// primary's and each fallback's ServerName for verify-full, which the
+// verifier requires, and clears InsecureSkipVerify for it alone: any
+// other sslmode is refused, as its verification differs.
+func applyRootCAs(pcfg *pgxpool.Config, roots func() (*x509.CertPool, error)) error {
+	if roots == nil {
+		return nil
+	}
+	cc := pcfg.ConnConfig
+	configs := []*tls.Config{cc.TLSConfig}
+	for _, fb := range cc.Fallbacks {
+		configs = append(configs, fb.TLSConfig)
+	}
+	for _, tc := range configs {
+		if tc == nil || tc.InsecureSkipVerify || tc.ServerName == "" {
+			return errors.New("pgx: Config.RootCAs requires sslmode=verify-full")
+		}
+	}
+	verify := tlsclone.PeerVerifier(roots)
+	for _, tc := range configs {
+		tc.InsecureSkipVerify = true // replaced by verify, which checks chain and host name
+		tc.RootCAs = nil
+		tc.VerifyConnection = verify
+	}
+	return nil
 }

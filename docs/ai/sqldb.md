@@ -459,6 +459,11 @@ so each new physical connection presents the current certificate; the DSN must
 enable TLS and must not set `sslcert` or `sslkey` as well. The sslmode checks
 above are unchanged.
 
+For a server CA that rolls over while the process runs, set
+`pgxbackend.Config.RootCAs`, for example to the `CAs` method of the
+`netutil.CertificateSource` that reads the DSN's `sslrootcert`. Each handshake
+verifies the server's chain and host name against the pool it returns
+(`tlsclone.PeerVerifier`); it requires `sslmode=verify-full`.
 ## Testing
 
 Use the split Docker-backed helper only in integration tests:
