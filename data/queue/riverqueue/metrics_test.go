@@ -132,3 +132,18 @@ func TestNewBacklogCollector_RejectsMisuse(t *testing.T) {
 	assert.Panics(t, func() { WithDiscardWindow(0) })
 	assert.Panics(t, func() { WithScrapeTimeout(-time.Second) })
 }
+
+// A retryable or scheduled job whose time has come waits for River's
+// leader to make it available; without a leader it waits there, so the
+// age counts it in the rows it selects and in the minimum alike.
+func TestBacklogCollector_DueJobWaitsInAvailableRetryableOrScheduled(t *testing.T) {
+	db := &fakeQuerier{}
+	c, err := NewBacklogCollector(db, WithRegisterer(prometheus.NewRegistry()))
+	require.NoError(t, err)
+
+	testutil.CollectAndCount(c)
+	due := `state IN ('available', 'retryable', 'scheduled') AND scheduled_at <= now()`
+	assert.Equal(t, 2, strings.Count(db.sql, due), db.sql)
+	assert.Contains(t, db.sql, "FILTER (WHERE "+due+")")
+	assert.Contains(t, db.sql, "WHERE ("+due+")")
+}

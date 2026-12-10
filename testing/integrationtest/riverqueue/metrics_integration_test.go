@@ -22,7 +22,8 @@ import (
 
 // TestIntegration_BacklogCollector_ReportsDueAndDiscardedJobs runs the
 // collector's query against River's own schema: a job due for an hour, a
-// job not yet due and a job River discarded.
+// job not yet due, a job River discarded, and retryable and scheduled jobs
+// past their time that wait because no leader made them available.
 func TestIntegration_BacklogCollector_ReportsDueAndDiscardedJobs(t *testing.T) {
 	dsn := startPostgres(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -48,6 +49,13 @@ func TestIntegration_BacklogCollector_ReportsDueAndDiscardedJobs(t *testing.T) {
 	require.NoError(t, pub.Enqueue(ctx, "reports", msg("gave-up")))
 	_, err = pool.Exec(ctx, `UPDATE river_job SET state = 'discarded', finalized_at = now() WHERE queue = 'reports'`)
 	require.NoError(t, err)
+	require.NoError(t, pub.Enqueue(ctx, "retries", msg("retry-due")))
+	require.NoError(t, pub.Enqueue(ctx, "retries", msg("retry-later")))
+	require.NoError(t, pub.Enqueue(ctx, "stalled", msg("scheduled-due")))
+	_, err = pool.Exec(ctx, `UPDATE river_job SET state = 'retryable', scheduled_at = CASE WHEN args->>'id' = 'retry-due' THEN now() - interval '2 hours' ELSE now() + interval '1 hour' END WHERE queue = 'retries'`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE river_job SET state = 'scheduled', scheduled_at = now() - interval '3 hours' WHERE queue = 'stalled'`)
+	require.NoError(t, err)
 
 	reg := prometheus.NewRegistry()
 	_, err = riverqueue.NewBacklogCollector(pool, riverqueue.WithRegisterer(reg))
@@ -66,4 +74,6 @@ func TestIntegration_BacklogCollector_ReportsDueAndDiscardedJobs(t *testing.T) {
 	assert.Zero(t, got[riverqueue.DiscardedJobsMetric]["mail"])
 	assert.Zero(t, got[riverqueue.OldestDueJobMetric]["reports"])
 	assert.InDelta(t, 1, got[riverqueue.DiscardedJobsMetric]["reports"], 0)
+	assert.InDelta(t, 2*time.Hour.Seconds(), got[riverqueue.OldestDueJobMetric]["retries"], 60)
+	assert.InDelta(t, 3*time.Hour.Seconds(), got[riverqueue.OldestDueJobMetric]["stalled"], 60)
 }

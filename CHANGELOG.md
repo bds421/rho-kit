@@ -83,7 +83,9 @@
 
 - **feat: gauges of how long jobs and outbox entries wait and when a
   certificate ends.** `riverqueue.NewBacklogCollector(pool)` reports per
-  queue `riverqueue_oldest_due_job_age_seconds` and
+  queue `riverqueue_oldest_due_job_age_seconds` (the oldest job in state
+  available, retryable or scheduled whose `scheduled_at` has passed, so a
+  queue without a leader to promote its jobs shows its age) and
   `riverqueue_discarded_jobs` (within `WithDiscardWindow`, default 1h),
   read from `river_job` at scrape (`WithSchema`, `WithScrapeTimeout`,
   `WithLogger`). The outbox relay reports

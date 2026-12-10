@@ -88,7 +88,10 @@ func WithLogger(l *slog.Logger) MetricsOption {
 
 // BacklogCollector reports per queue how long the oldest due job has
 // waited to start and how many jobs River discarded (gave up on after
-// their last attempt) within the discard window. It queries river_job
+// their last attempt) within the discard window. A due job is one in
+// state available, retryable or scheduled whose scheduled_at has passed:
+// a retryable or scheduled one waits there until River's leader makes it
+// available, so a missing leader shows as age. It queries river_job
 // on every scrape, so it costs nothing while nobody scrapes; River's
 // indexes on state keep the query to the due and the recently discarded
 // rows. A queue with neither has no series.
@@ -103,13 +106,19 @@ type BacklogCollector struct {
 	discarded *prometheus.Desc
 }
 
+// dueJob matches a job whose scheduled_at has passed and that has not
+// started. River's leader moves a due retryable or scheduled job to
+// available; while no leader does, the job waits in those states, the
+// outage the gauge must show.
+const dueJob = `state IN ('available', 'retryable', 'scheduled') AND scheduled_at <= now()`
+
 // backlogQuery selects the queues with a due job or a recent discard.
 const backlogQuery = `
 SELECT queue,
-	coalesce(extract(epoch FROM now() - min(scheduled_at) FILTER (WHERE state = 'available')), 0)::float8,
+	coalesce(extract(epoch FROM now() - min(scheduled_at) FILTER (WHERE ` + dueJob + `)), 0)::float8,
 	count(*) FILTER (WHERE state = 'discarded')::float8
 FROM %s
-WHERE (state = 'available' AND scheduled_at <= now())
+WHERE (` + dueJob + `)
 	OR (state = 'discarded' AND finalized_at > now() - make_interval(secs => $1))
 GROUP BY queue`
 

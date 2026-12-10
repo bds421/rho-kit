@@ -31,7 +31,10 @@ worker-side cap must differ from the publisher cap.
 due job has waited to start (`riverqueue_oldest_due_job_age_seconds`) and how
 many jobs River discarded within `WithDiscardWindow` (default 1h,
 `riverqueue_discarded_jobs`), read from `river_job` at scrape; `WithSchema`
-names River's schema. Alert on jobs that wait and on any discard.
+names River's schema. A due job is available, retryable or scheduled with
+`scheduled_at` passed: River's leader makes a due retryable or scheduled job
+available, so a queue without a leader shows its age. Alert on jobs that wait
+and on any discard.
 
 `data/queue/riverqueue/periodic` runs a service's recurring tasks on River.
 Its `Registry` builds three clients on one schema: `Client` works the
