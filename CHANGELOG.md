@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.90.0 — 2026-12-10
 
 ### app/postgres
 
