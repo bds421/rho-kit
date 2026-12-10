@@ -187,3 +187,37 @@ func TestWithEgressBreaker_DefaultsAndPanics(t *testing.T) {
 	assert.Nil(t, collectEgress(nil).newEgressBreakers(), "no breaker without the option")
 	assert.False(t, errors.Is(ErrEgressRefused, ErrEgressHostDown))
 }
+
+// Each redirect hop reaches the breaker of its own host: a host that
+// answers 302 succeeded, the host it sends the call to failed.
+func TestEgressBreaker_ARedirectCountsForEachHostOnItsOwn(t *testing.T) {
+	t.Parallel()
+	var status, failingCalls atomic.Int32
+	status.Store(http.StatusServiceUnavailable)
+	failing := statusServer(t, &status, &failingCalls)
+	var redirectCalls atomic.Int32
+	redirecting := serve(t, false, func(w http.ResponseWriter, r *http.Request) {
+		redirectCalls.Add(1)
+		if r.URL.Path == "/direct" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, failing, http.StatusFound)
+	}).URL
+	c := NewEgressClient(allowHosts(hostOf(t, redirecting), hostOf(t, failing)),
+		WithEgressBreaker(EgressBreaker{Threshold: 2, Cooldown: time.Hour}))
+
+	for range 2 {
+		got, err := statusOf(t, c, redirecting)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, got)
+	}
+	_, err := statusOf(t, c, redirecting)
+	require.ErrorIs(t, err, ErrEgressHostDown, "the redirect target is paused")
+	assert.Equal(t, int32(2), failingCalls.Load(), "the paused hop was not sent")
+	assert.Equal(t, int32(3), redirectCalls.Load(), "the redirecting host still gets every call")
+
+	got, err := statusOf(t, c, redirecting+"/direct")
+	require.NoError(t, err, "the host that answered 302 is not paused")
+	assert.Equal(t, http.StatusOK, got)
+}
