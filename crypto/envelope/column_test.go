@@ -207,3 +207,12 @@ func TestWithRewrapBatchPanicsUnlessPositive(t *testing.T) {
 	}()
 	envelope.WithRewrapBatch(0)
 }
+
+func TestRewrapColumnPanicsOnANilOption(t *testing.T) {
+	defer func() {
+		if got := recover(); got != "envelope: RewrapColumn option must not be nil" {
+			t.Errorf("panic = %v", got)
+		}
+	}()
+	_, _ = envelope.RewrapColumn(t.Context(), &memoryColumn{}, testKEK(t, "k", 1, nil), nil)
+}

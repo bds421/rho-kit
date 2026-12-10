@@ -77,6 +77,7 @@ func WithRewrapBatch(n int) RewrapOption {
 // A KEK whose KeyID differs from the key ID its Wrap embeds (a KMS that
 // names key versions) re-wraps every value on every run; the values stay
 // readable either way.
+// A nil option panics.
 func RewrapColumn(ctx context.Context, column Column, kek KEK, opts ...RewrapOption) (RewrapCount, error) {
 	var n RewrapCount
 	if column == nil || kek == nil {
@@ -84,6 +85,9 @@ func RewrapColumn(ctx context.Context, column Column, kek KEK, opts ...RewrapOpt
 	}
 	cfg := rewrapConfig{batch: DefaultRewrapBatch}
 	for _, opt := range opts {
+		if opt == nil {
+			panic("envelope: RewrapColumn option must not be nil")
+		}
 		opt(&cfg)
 	}
 	current, enc := kek.KeyID(), NewEncryptor(kek)
