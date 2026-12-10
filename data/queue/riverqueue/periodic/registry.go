@@ -15,10 +15,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 )
 
-const (
-	periodicWorkers = 2
-	stopTimeout     = 10 * time.Second
-)
+const periodicWorkers = 2
 
 // Task is a run of a periodic task.
 type Task func(ctx context.Context) error
@@ -203,20 +200,6 @@ func (r *Registry) runTask(ctx context.Context, job *river.Job[periodicArgs]) er
 		return river.JobCancel(fmt.Errorf("periodic: unknown task %q", job.Args.Name))
 	}
 	return task(ctx)
-}
-
-// Run starts the client and stops it when ctx ends, for a lifecycle's
-// background function.
-func Run(client *river.Client[pgx.Tx]) func(context.Context) error {
-	return func(ctx context.Context) error {
-		if err := client.Start(ctx); err != nil {
-			return err
-		}
-		<-ctx.Done()
-		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
-		defer cancel()
-		return client.Stop(stopCtx)
-	}
 }
 
 // RunTask asks for one run of a registered task now, unless one already

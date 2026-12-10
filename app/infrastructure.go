@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/bds421/rho-kit/observability/v2/health"
+	"github.com/bds421/rho-kit/runtime/v2/lifecycle"
 	"github.com/bds421/rho-kit/security/v2/netutil"
 )
 
@@ -28,13 +29,14 @@ type RouterFunc func(infra Infrastructure) http.Handler
 // and expose typed `X(infra)` accessors so app/v2 no longer transitively
 // pulls heavy SDK closures.
 //
-// The callback fields (Background, SetCustomReadiness, AddHealthCheck) are
-// only valid during the synchronous execution of RouterFunc. Calling them
-// after RouterFunc returns will panic (lateBgsFrozen guard). This is by
-// design: goroutines registered after the Builder has started the lifecycle
-// would be silently lost. If you need late-bound goroutines, start them
-// inside the function passed to Background — that function runs under the
-// lifecycle Runner's supervision.
+// The callback fields (Background, BackgroundWith, SetCustomReadiness,
+// AddHealthCheck) are only valid during the synchronous execution of
+// RouterFunc. Calling them after RouterFunc returns will panic
+// (lateBgsFrozen guard). This is by design: goroutines registered after the
+// Builder has started the lifecycle would be silently lost. If you need
+// late-bound goroutines, start them inside the function passed to
+// Background — that function runs under the lifecycle Runner's
+// supervision.
 type Infrastructure struct {
 	Logger    *slog.Logger
 	ServerTLS *tls.Config
@@ -70,6 +72,12 @@ type Infrastructure struct {
 	// late-bound goroutines that need infrastructure references (hub,
 	// consumers, etc.).
 	Background func(name string, fn func(ctx context.Context) error)
+
+	// BackgroundWith is [Infrastructure.Background] with the options of a
+	// lifecycle component, such as [lifecycle.StopBudget] for a goroutine
+	// whose stop takes longer than its share of the runner's stop timeout
+	// (a job queue that lets its running jobs finish).
+	BackgroundWith func(name string, fn func(ctx context.Context) error, opts ...lifecycle.ComponentOption)
 
 	// SetCustomReadiness overrides the auto-accumulated health checks with a
 	// custom readiness handler. Call this inside RouterFunc when the service
@@ -161,6 +169,7 @@ func TestInfrastructure() Infrastructure {
 		Logger:             slog.Default(),
 		resources:          newResourceStore(),
 		Background:         func(_ string, _ func(ctx context.Context) error) {},
+		BackgroundWith:     func(_ string, _ func(ctx context.Context) error, _ ...lifecycle.ComponentOption) {},
 		SetCustomReadiness: func(_ http.Handler) {},
 		AddHealthCheck:     func(_ health.DependencyCheck) {},
 	}

@@ -362,7 +362,7 @@ func (b *Builder) RunContext(ctx context.Context) error {
 	r.newRunner()
 	r.addTLSReloadSignal()
 	for _, bg := range b.earlyBgs {
-		r.runner.AddFunc(bg.name, bg.untilShutdown())
+		bg.addTo(r.runner)
 	}
 
 	closeModules, err := r.initModules(ctx)

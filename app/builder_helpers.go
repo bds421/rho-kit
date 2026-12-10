@@ -9,6 +9,7 @@ import (
 
 	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/observability/v2/health"
+	"github.com/bds421/rho-kit/runtime/v2/lifecycle"
 )
 
 // shutdownHookTimeout caps how long any single hook may take. Each
@@ -66,6 +67,12 @@ func runShutdownHooks(parent context.Context, hooks []func(context.Context), log
 type bgSpec struct {
 	name string
 	fn   func(ctx context.Context) error
+	opts []lifecycle.ComponentOption
+}
+
+// addTo registers the task with the runner, under its options.
+func (s bgSpec) addTo(r *lifecycle.Runner) {
+	r.Add(s.name, lifecycle.NewFuncComponent(s.untilShutdown()), s.opts...)
 }
 
 // untilShutdown adapts a Background task to the lifecycle Runner, which
@@ -82,7 +89,12 @@ func (s bgSpec) untilShutdown() func(context.Context) error {
 	}
 }
 
-func validateBackgroundSpec(name string, fn func(context.Context) error) {
+func validateBackgroundSpec(name string, fn func(context.Context) error, opts ...lifecycle.ComponentOption) {
+	for _, opt := range opts {
+		if opt == nil {
+			panic("app: Background option must not be nil")
+		}
+	}
 	if name == "" {
 		panic("app: Background requires a non-empty name")
 	}

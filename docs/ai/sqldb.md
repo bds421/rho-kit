@@ -33,7 +33,12 @@ default queue and the `Queue`s and takes part in leader election (the
 leader runs the periodic tasks); `QueueClient` is for a second role that
 works only its `Queue`s, never leads, never takes the default queue and
 fetches only the kinds it has workers for; `InsertOnly` enqueues without
-working.
+working. `Run(client)` is the client's background function: the end of
+its context cancels the running jobs. `Run(client, WithSoftStop(soft,
+hard))` lets them finish for up to `soft`, then cancels what still runs
+and waits up to `hard`; register it with
+`infra.BackgroundWith(name, fn, lifecycle.StopBudget(soft+hard))`, since
+a background otherwise gets at most 5 s of the runner's stop.
 
 ## Quick Start
 

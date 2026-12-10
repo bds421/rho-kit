@@ -213,6 +213,10 @@ func (r *appRun) infrastructure(reg *routerRegistration) Infrastructure {
 			validateBackgroundSpec(name, fn)
 			reg.add("Background", func() { reg.bgs = append(reg.bgs, bgSpec{name: name, fn: fn}) })
 		},
+		BackgroundWith: func(name string, fn func(ctx context.Context) error, opts ...lifecycle.ComponentOption) {
+			validateBackgroundSpec(name, fn, opts...)
+			reg.add("BackgroundWith", func() { reg.bgs = append(reg.bgs, bgSpec{name: name, fn: fn, opts: opts}) })
+		},
 		SetCustomReadiness: func(h http.Handler) {
 			if h == nil {
 				panic("app: SetCustomReadiness requires a non-nil handler")
@@ -251,7 +255,7 @@ func (r *appRun) publicHandler() http.Handler {
 		handler = r.wrapPublicMiddleware(handler)
 	}
 	for _, bg := range reg.freeze() {
-		r.runner.AddFunc(bg.name, bg.untilShutdown())
+		bg.addTo(r.runner)
 	}
 	return handler
 }

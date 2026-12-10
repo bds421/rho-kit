@@ -4,7 +4,9 @@
 // expose health/metrics, and shut down gracefully. The Builder fails fast on
 // misconfiguration and ensures dependencies are ready before the public server
 // starts accepting traffic. Background goroutines registered through
-// Infrastructure.Background are tracked and drained on exit.
+// Infrastructure.Background are tracked and drained on exit;
+// Infrastructure.BackgroundWith gives one lifecycle options such as a stop
+// budget of its own.
 //
 // # Lazy-Adapter Architecture (v2.0.0)
 //

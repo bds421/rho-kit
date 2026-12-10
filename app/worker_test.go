@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bds421/rho-kit/runtime/v2/lifecycle"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -156,6 +157,23 @@ func TestBgSpec_UntilShutdown(t *testing.T) {
 	})
 }
 
+// BackgroundWith hands its options to the runner with the task; a nil
+// option fails at the call, not when the service starts.
+func TestInfrastructure_BackgroundWithKeepsItsOptions(t *testing.T) {
+	reg := &routerRegistration{}
+	infra := (&appRun{b: New("svc", "v0.0.1", BaseConfig{})}).infrastructure(reg)
+	infra.BackgroundWith("jobs", func(context.Context) error { return nil }, lifecycle.StopBudget(time.Minute))
+	infra.Background("plain", func(context.Context) error { return nil })
+	assert.Panics(t, func() { infra.BackgroundWith("nil", func(context.Context) error { return nil }, nil) })
+
+	bgs := reg.freeze()
+	require.Len(t, bgs, 2)
+	assert.Equal(t, "jobs", bgs[0].name)
+	assert.Len(t, bgs[0].opts, 1)
+	assert.Empty(t, bgs[1].opts)
+	assert.Panics(t, func() { infra.BackgroundWith("late", func(context.Context) error { return nil }) })
+}
+
 // resourceModule publishes one resource, as an adapter module does.
 type resourceModule struct {
 	BaseModule
@@ -176,11 +194,11 @@ func TestBuilder_WorkerWiresTheRoleOnTheInfrastructure(t *testing.T) {
 		With(&resourceModule{BaseModule: NewBaseModule("resource"), value: "pool"}).
 		Worker(func(infra Infrastructure) {
 			value, _ := infra.Resource("test.resource")
-			infra.Background("jobs", func(ctx context.Context) error {
+			infra.BackgroundWith("jobs", func(ctx context.Context) error {
 				got <- value
 				<-ctx.Done()
 				return nil
-			})
+			}, lifecycle.StopBudget(time.Minute))
 		})
 
 	ctx, cancel := context.WithCancel(context.Background())

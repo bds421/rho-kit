@@ -31,6 +31,19 @@
   separately traced pool. A tracer that also implements pgx's batch, copy,
   prepare, connect, acquire or release tracer interfaces traces those too.
 
+### data/queue/riverqueue, app
+
+- **feat: the job queue stops softly, within a budget of its own.**
+  `periodic.Run(client, periodic.WithSoftStop(soft, hard))` starts the
+  client on a context the stop does not cancel; when the background's
+  context ends, the client takes no new job, lets the running ones finish
+  for up to `soft`, then cancels what still runs and waits up to `hard`.
+  `periodic.Run(client)` keeps cancelling the running jobs at once.
+  `Infrastructure.BackgroundWith(name, fn, opts...)` registers a
+  background with lifecycle component options, so
+  `lifecycle.StopBudget(soft+hard)` gives it that long to stop instead of
+  its share of the runner's stop timeout (at most 5 s).
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml

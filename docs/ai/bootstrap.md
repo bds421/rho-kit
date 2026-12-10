@@ -190,6 +190,7 @@ type Infrastructure struct {
     Config        app.BaseConfig
 
     Background(name string, fn func(ctx context.Context) error)
+    BackgroundWith(name string, fn func(ctx context.Context) error, opts ...lifecycle.ComponentOption) // lifecycle.StopBudget(d): a stop longer than the runner's share
     SetCustomReadiness(h http.Handler)
     AddHealthCheck(check health.DependencyCheck)
     Resource(key string) (any, bool)
