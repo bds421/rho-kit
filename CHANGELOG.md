@@ -76,8 +76,14 @@
 
 - **fix: a retried delivery waits the receiver's Retry-After.** A 408, 429
   or 5xx is a `retry.StatusError` with the answer's Retry-After, which the
-  retry policy waits instead of its backoff, at most its `MaxDelay`. The
-  error reads `webhook: receiver returned HTTP status 503`.
+  retry policy waits instead of its backoff, at most its `MaxDelay`. Its
+  error reads `webhook: receiver returned HTTP status 503` where it read
+  `webhook: receiver returned 503`; a 3xx or 4xx keeps the old text. A
+  caller that matched the text takes the status with `errors.As` into a
+  `*retry.StatusError`. With the default policy a synchronous `Send` now
+  waits up to `MaxDelay` (30 s) before each retry when the receiver sends
+  Retry-After; under a tight context pass `WithRetryPolicy` with a lower
+  `MaxDelay`.
 
 ### data/queue/riverqueue, infra/outbox, infra/outbox/postgres, security/netutil
 

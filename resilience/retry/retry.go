@@ -90,9 +90,11 @@ type Policy struct {
 
 	// DelayOverride, if set, can replace the computed exponential delay
 	// based on the failing error — typically used to honor a server's
-	// Retry-After header. Return zero from the callback to fall back
-	// to the Retry-After of a [StatusError] in err, then to the policy's
-	// exponential delay. Either wait is capped at MaxDelay.
+	// Retry-After header. A zero from the callback, or no callback,
+	// falls through to the RetryAfter of a [StatusError] in err, then to
+	// the policy's exponential delay. MaxDelay is the only bound on the
+	// override and on the server's Retry-After alike, so a policy whose
+	// caller has a tight context sets a MaxDelay that fits it.
 	DelayOverride func(err error) time.Duration
 
 	// Logger receives diagnostic events from Do/DoWith — RetryIf /
