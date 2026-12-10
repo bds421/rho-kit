@@ -184,6 +184,7 @@ func TestWithEgressBreaker_DefaultsAndPanics(t *testing.T) {
 	assert.Panics(t, func() { WithEgressBreaker(EgressBreaker{Threshold: -1}) })
 	assert.Panics(t, func() { WithEgressBreaker(EgressBreaker{Cooldown: -1}) })
 	assert.Panics(t, func() { WithEgressBreaker(EgressBreaker{MaxHosts: -1}) })
+	assert.Panics(t, func() { WithEgressBreaker(EgressBreaker{Slow: -1}) })
 	assert.Nil(t, collectEgress(nil).newEgressBreakers(), "no breaker without the option")
 	assert.False(t, errors.Is(ErrEgressRefused, ErrEgressHostDown))
 }
@@ -220,4 +221,26 @@ func TestEgressBreaker_ARedirectCountsForEachHostOnItsOwn(t *testing.T) {
 	got, err := statusOf(t, c, redirecting+"/direct")
 	require.NoError(t, err, "the host that answered 302 is not paused")
 	assert.Equal(t, http.StatusOK, got)
+}
+
+func TestEgressBreaker_ASlowAnswerIsAFailureWithSlow(t *testing.T) {
+	t.Parallel()
+	var status, calls atomic.Int32
+	status.Store(http.StatusOK)
+	target := statusServer(t, &status, &calls)
+	fast := NewEgressClient(allowHosts(hostOf(t, target)),
+		WithEgressBreaker(EgressBreaker{Threshold: 1, Cooldown: time.Hour, Slow: time.Hour}))
+	for range 2 {
+		_, err := statusOf(t, fast, target)
+		require.NoError(t, err, "an answer within Slow is no failure")
+	}
+
+	// Every answer takes longer than a nanosecond.
+	slow := NewEgressClient(allowHosts(hostOf(t, target)),
+		WithEgressBreaker(EgressBreaker{Threshold: 1, Cooldown: time.Hour, Slow: time.Nanosecond}))
+	got, err := statusOf(t, slow, target)
+	require.NoError(t, err, "a slow answer still reaches the caller")
+	assert.Equal(t, http.StatusOK, got)
+	_, err = statusOf(t, slow, target)
+	require.ErrorIs(t, err, ErrEgressHostDown)
 }

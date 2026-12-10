@@ -47,20 +47,26 @@ type EgressBreaker struct {
 	// value, so one owner's failing endpoint pauses no one else's. An
 	// empty key sends the request without a breaker.
 	Key func(req *http.Request) string
+	// Slow, when set, counts an answer whose headers took longer than
+	// Slow as a failure too: a receiver that answers each call only near
+	// its caller's timeout holds the caller's workers as one that does
+	// not answer. The answer still reaches the caller. Zero counts no
+	// answer as slow.
+	Slow time.Duration
 }
 
 // WithEgressBreaker gives [NewEgressClient] a circuit breaker per host:
 // after Threshold failed calls in a row, the host's calls fail at once
 // with [ErrEgressHostDown] for Cooldown instead of each waiting out a
 // timeout, and a host that comes back is not flooded. A failure is no
-// answer (a timeout, a refused connection) or an answer 408 or 5xx. A 429
-// asks the caller to wait, not that the host is down; it counts as an
-// answer, as do a call the egress rules refused and one its caller
-// canceled, which say nothing of the host. Each redirect hop goes through
-// its own host's breaker. Panics on a negative field. [EgressDialer]
-// ignores it.
+// answer (a timeout, a refused connection), an answer 408 or 5xx, and
+// with Slow an answer slower than Slow. A 429 asks the caller to wait,
+// not that the host is down; it counts as an answer, as do a call the
+// egress rules refused and one its caller canceled, which say nothing of
+// the host. Each redirect hop goes through its own host's breaker.
+// Panics on a negative field. [EgressDialer] ignores it.
 func WithEgressBreaker(b EgressBreaker) EgressOption {
-	if b.Threshold < 0 || b.Cooldown < 0 || b.MaxHosts < 0 {
+	if b.Threshold < 0 || b.Cooldown < 0 || b.MaxHosts < 0 || b.Slow < 0 {
 		panic("netutil: WithEgressBreaker requires fields of zero or more")
 	}
 	if b.Threshold == 0 {
@@ -112,9 +118,10 @@ func (t egressTransport) roundTrip(next http.RoundTripper, req *http.Request) (*
 	sent := false
 	err := t.breakers.ExecuteCtx(req.Context(), key, func(context.Context) error {
 		sent = true
+		start := time.Now()
 		var err error
 		resp, err = next.RoundTrip(req)
-		if err == nil && hostFailing(resp.StatusCode) {
+		if err == nil && (hostFailing(resp.StatusCode) || t.c.breaker.slow(time.Since(start))) {
 			return errHostFailing
 		}
 		return err
@@ -135,4 +142,9 @@ func (t egressTransport) roundTrip(next http.RoundTripper, req *http.Request) (*
 // 5xx, not 429.
 func hostFailing(status int) bool {
 	return status != http.StatusTooManyRequests && retry.RetryableStatus(status)
+}
+
+// slow reports whether an answer that took took is a failure.
+func (b *EgressBreaker) slow(took time.Duration) bool {
+	return b.Slow > 0 && took > b.Slow
 }

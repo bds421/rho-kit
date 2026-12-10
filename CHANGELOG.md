@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.93.0 — 2026-12-11
+
+### security/netutil
+
+- **feat: a slow answer can pause its receiver.** `EgressBreaker.Slow`,
+  when set, counts an answer whose headers took longer than `Slow` as a
+  failure of its breaker key, like a 408 or 5xx; the answer still reaches
+  the caller. A receiver that answers only near the caller's timeout no
+  longer keeps its breaker closed while it holds the caller's workers.
+  Zero keeps the behaviour of before.
+
 ## v2.92.0 — 2026-12-10
 
 ### infra/sqldb/pgx
