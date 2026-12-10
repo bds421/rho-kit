@@ -647,6 +647,27 @@ func (s *Store) CountPending(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
+// OldestPending implements [outbox.OldestPendingObserver]: the creation
+// time of the oldest pending entry (including those awaiting their
+// next_retry_at), or the zero time when none is pending. The pending
+// index, which leads with created_at, answers it without a scan.
+// WithClaimRoutes looks only at selected tuples.
+func (s *Store) OldestPending(ctx context.Context) (time.Time, error) {
+	if s == nil || s.pool == nil {
+		return time.Time{}, errors.New("outbox/postgres: store not initialized")
+	}
+	predicate, args := s.routeSelection(nil)
+	q := `SELECT min(created_at) FROM outbox_entries WHERE status = 'pending'` + predicate
+	var oldest *time.Time
+	if err := s.pool.QueryRow(ctx, s.sql(q), args...).Scan(&oldest); err != nil {
+		return time.Time{}, redact.WrapError("outbox/postgres: oldest pending", err)
+	}
+	if oldest == nil {
+		return time.Time{}, nil
+	}
+	return oldest.UTC(), nil
+}
+
 type scannable interface {
 	Scan(dest ...any) error
 }

@@ -77,6 +77,9 @@ func TestStore_NilReceiverReturnsError(t *testing.T) {
 	_, err = s.CountPending(ctx)
 	assert.Error(t, err)
 
+	_, err = s.OldestPending(ctx)
+	assert.Error(t, err)
+
 	err = s.ResetPending(ctx, []string{"x"}, time.Time{})
 	assert.Error(t, err)
 }
@@ -88,6 +91,12 @@ func TestStore_ImplementsPendingResetter(t *testing.T) {
 	var s *Store
 	var _ outbox.PendingResetter = s // compile-time
 	assert.Implements(t, (*outbox.PendingResetter)(nil), (*Store)(nil))
+}
+
+// TestStore_ImplementsOldestPendingObserver: the relay reports the age of
+// the oldest pending entry only for a store with this capability.
+func TestStore_ImplementsOldestPendingObserver(t *testing.T) {
+	assert.Implements(t, (*outbox.OldestPendingObserver)(nil), (*Store)(nil))
 }
 
 // TestHeartbeat_SkipsIdsWithoutClaimToken pins claim_token fencing:

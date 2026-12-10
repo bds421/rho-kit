@@ -841,3 +841,45 @@ func TestStore_InsertJoinsPgxBackendInTx(t *testing.T) {
 	require.NoError(t, raw.QueryRow(ctx, "SELECT count(*) FROM outbox_entries WHERE id = $1", entry.ID).Scan(&n))
 	assert.Equal(t, 1, n)
 }
+
+// TestOldestPending_ReportsTheOldestPendingEntry: the oldest pending
+// entry's creation, past the entries published since, and the zero time
+// once none is pending.
+func TestOldestPending_ReportsTheOldestPendingEntry(t *testing.T) {
+	dsn := startPostgres(t)
+	pool := openAndMigrate(t, dsn)
+	store := outboxpg.New(pool)
+	ctx := context.Background()
+
+	oldest, err := store.OldestPending(ctx)
+	require.NoError(t, err)
+	assert.True(t, oldest.IsZero(), "an empty outbox has no oldest entry")
+
+	writer := outbox.NewWriterWithoutTransactionCheck(store)
+	for _, id := range []string{"first", "second"} {
+		require.NoError(t, writer.Write(ctx, outbox.WriteParams{
+			Topic:       "events",
+			RoutingKey:  "user.created",
+			MessageID:   id,
+			MessageType: "UserCreated",
+			Payload:     json.RawMessage(`{"id":1}`),
+		}))
+	}
+	claimed, err := store.FetchPending(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+
+	oldest, err = store.OldestPending(ctx)
+	require.NoError(t, err)
+	entries, err := store.FetchPending(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.True(t, oldest.Equal(entries[0].CreatedAt), "a claimed entry is no longer pending")
+
+	lost, err := store.MarkPublished(ctx, []string{claimed[0].ID.String(), entries[0].ID.String()}, time.Now())
+	require.NoError(t, err)
+	require.Empty(t, lost)
+	oldest, err = store.OldestPending(ctx)
+	require.NoError(t, err)
+	assert.True(t, oldest.IsZero(), "nothing pending once both are published")
+}

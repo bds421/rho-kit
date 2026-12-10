@@ -35,7 +35,8 @@ grafana/
   storage-sftp.json      # SFTP: rate / errors / p50/p95/p99 plus
                          #   connection-healthy gauge
   outbox.json            # Outbox relay: pending depth, publish rate,
-                         #   error ratio, p50/p95/p99 relay latency
+                         #   error ratio, p50/p95/p99 relay latency,
+                         #   oldest pending entry age
   amqp.json              # Direct AMQP: publish/consume outcomes,
                          #   latency, retry/DLQ/discard rates
   nats.json              # Direct NATS JetStream: publish/consume outcomes,
@@ -61,7 +62,7 @@ prometheus/
   alerts-availability.yaml  # 5xx ratio, 4xx ratio
   alerts-latency.yaml       # HTTP p99 thresholds
   alerts-saturation.yaml    # DB pool waits/near-exhaustion, outbox
-                            #   backlog growth, Redis pool timeouts
+                            #   backlog growth and age, Redis pool timeouts
   alerts-messaging.yaml     # outbox error rate, no-progress, relay p99,
                             #   AMQP, NATS, and Redis Stream alerts
   alerts-ratelimit.yaml     # rate-limit spikes, degradation, unavailable
@@ -98,8 +99,8 @@ Dashboards depend on the stable metric names emitted by:
   `storage_sftp_operation_duration_seconds`, plus matching
   `*_errors_total` and the SFTP `connection_healthy` gauge.
 - `infra/outbox`: `outbox_pending_count`,
-  `outbox_relay_latency_seconds`, `outbox_published_total`,
-  `outbox_errors_total`.
+  `outbox_oldest_pending_age_seconds`, `outbox_relay_latency_seconds`,
+  `outbox_published_total`, `outbox_errors_total`.
 - `infra/messaging/amqpbackend`: `amqp_published_total`,
   `amqp_publish_duration_seconds`, `amqp_consumed_total`,
   `amqp_handler_duration_seconds`. Labels are limited to
@@ -167,7 +168,7 @@ travel with the alerts:
 - `db-saturation.md` — `RhoKitDBPoolWaiting`,
   `RhoKitDBPoolNearExhaustion`
 - `outbox-backlog.md` — `RhoKitOutboxBacklogGrowing`,
-  `RhoKitOutboxBacklogCritical`
+  `RhoKitOutboxBacklogCritical`, `RhoKitOutboxEntryWaiting`
 - `outbox-errors.md` — `RhoKitOutboxErrorRateHigh`,
   `RhoKitOutboxNoProgress`, `RhoKitOutboxRelayLatencyHigh`
 - `redis-pool.md` — `RhoKitRedisPoolTimeouts`

@@ -125,6 +125,19 @@
       ],
       "fieldConfig": { "defaults": { "unit": "s" } },
       "gridPos": { "h": 4, "w": 6, "x": 18, "y": 16 }
+    },
+    {
+      "title": "Oldest pending entry age",
+      "type": "timeseries",
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "max(outbox_oldest_pending_age_seconds{namespace=\"$namespace\", service=\"$service\"})",
+          "legendFormat": "oldest pending"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 20 }
     }
   ]
 }

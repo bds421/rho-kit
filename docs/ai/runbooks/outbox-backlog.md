@@ -1,8 +1,9 @@
 # Runbook: outbox backlog
 
 Covers `RhoKitOutboxBacklogGrowing` (pending growing & > 100 for
-30m, warn) and `RhoKitOutboxBacklogCritical` (pending > 10k for
-10m, page).
+30m, warn), `RhoKitOutboxBacklogCritical` (pending > 10k for
+10m, page) and `RhoKitOutboxEntryWaiting` (oldest pending entry
+older than 10m for 10m, warn).
 
 Snippet status: PromQL blocks in this runbook are illustrative query fragments
 to adapt to the service's Prometheus labels and SLO windows.
@@ -10,8 +11,8 @@ to adapt to the service's Prometheus labels and SLO windows.
 ## What this alert says
 
 The outbox table has more pending entries than the relay can
-publish in a reasonable window. The transactional-outbox pattern
-relies on the relay catching up quickly so the gap between
+publish in a reasonable window, or one entry has waited too long.
+The transactional-outbox pattern relies on the relay catching up quickly so the gap between
 "committed in DB" and "delivered to broker" stays small. A growing
 backlog means consumers downstream are seeing stale data and the
 outbox table is growing toward bloat.
@@ -42,6 +43,9 @@ outbox table is growing toward bloat.
 
 1. Open the outbox dashboard. Read off `outbox_pending_count` and
    the publish rate over the last 30 minutes.
+   For `RhoKitOutboxEntryWaiting` with a small count, look for one
+   entry that keeps failing: `outbox_errors_total` rising while
+   others publish, and the relay's retry logs for its id.
 2. If publish rate ≈ 0 and pending > 0: the relay is stuck. Check
    pod status, logs, and leader-election state (register
    `app/leader.Module(elector)` and read via `leader.Elector(infra)`).

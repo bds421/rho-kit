@@ -27,6 +27,12 @@ a stricter limit. `riverqueue.NewEnvelopeWorker` validates stored envelopes
 again before dispatch; use `riverqueue.WithWorkerMaxPayloadBytes` only when the
 worker-side cap must differ from the publisher cap.
 
+`riverqueue.NewBacklogCollector(pool)` reports per queue how long the oldest
+due job has waited to start (`riverqueue_oldest_due_job_age_seconds`) and how
+many jobs River discarded within `WithDiscardWindow` (default 1h,
+`riverqueue_discarded_jobs`), read from `river_job` at scrape; `WithSchema`
+names River's schema. Alert on jobs that wait and on any discard.
+
 `data/queue/riverqueue/periodic` runs a service's recurring tasks on River.
 Its `Registry` builds three clients on one schema: `Client` works the
 default queue and the `Queue`s and takes part in leader election (the

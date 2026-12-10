@@ -79,6 +79,24 @@
   retry policy waits instead of its backoff, at most its `MaxDelay`. The
   error reads `webhook: receiver returned HTTP status 503`.
 
+### data/queue/riverqueue, infra/outbox, infra/outbox/postgres, security/netutil
+
+- **feat: gauges of how long jobs and outbox entries wait and when a
+  certificate ends.** `riverqueue.NewBacklogCollector(pool)` reports per
+  queue `riverqueue_oldest_due_job_age_seconds` and
+  `riverqueue_discarded_jobs` (within `WithDiscardWindow`, default 1h),
+  read from `river_job` at scrape (`WithSchema`, `WithScrapeTimeout`,
+  `WithLogger`). The outbox relay reports
+  `outbox_oldest_pending_age_seconds` over a store that implements the new
+  optional `outbox.OldestPendingObserver`, which `infra/outbox/postgres`
+  does (`Store.OldestPending`); the age grows at scrape while a relay is
+  wedged, and a relay whose claim comes back empty refreshes its gauges
+  when they last showed a backlog, since another replica may have drained
+  it. `netutil.NewCertificateMetricsCollector(src, name)` reports
+  `tls_certificate_expiry_timestamp_seconds` for the source's leaf and
+  the trusted CA its chain ends in, read on every scrape. The outbox
+  dashboard shows the age and `RhoKitOutboxEntryWaiting` alerts on it.
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml

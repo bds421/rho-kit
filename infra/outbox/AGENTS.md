@@ -30,5 +30,5 @@
 
 ## Observability
 
-- `infra/outbox` (`metrics.go`) exposes the relay-side Prometheus metrics: `outbox_pending_count`, `outbox_relay_latency_seconds`, `outbox_published_total`, `outbox_errors_total`. `infra/outbox/postgres` itself has no Prometheus instrumentation.
+- `infra/outbox` (`metrics.go`) exposes the relay-side Prometheus metrics: `outbox_pending_count`, `outbox_oldest_pending_age_seconds`, `outbox_relay_latency_seconds`, `outbox_published_total`, `outbox_errors_total`. The age needs a store that implements `outbox.OldestPendingObserver` (`infra/outbox/postgres` does); it is computed at scrape from the oldest entry the relay last read, so a wedged relay shows it growing. `infra/outbox/postgres` itself registers no Prometheus metrics.
 - Publish-side metrics come from the wrapped backend (AMQP / Kafka / NATS / Redis).

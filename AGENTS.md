@@ -1,3 +1,6 @@
+| Alert on River jobs that wait or were discarded | `data/queue/riverqueue.NewBacklogCollector` (`riverqueue_oldest_due_job_age_seconds`, `riverqueue_discarded_jobs` per queue) | [database](docs/ai/sqldb.md) |
+| Alert on an outbox that falls behind | `outbox.NewMetrics` + a store that implements `outbox.OldestPendingObserver` (`outbox_oldest_pending_age_seconds`) | [messaging](docs/ai/messaging.md) |
+| Alert on a TLS certificate or its CA about to end | `security/netutil.NewCertificateMetricsCollector` (`tls_certificate_expiry_timestamp_seconds`) | [security](docs/ai/security.md) |
 # Kit — Go Service Toolkit
 
 **Repo:** `github.com/bds421/rho-kit` (multi-module monorepo, 119 Go modules: 114 at the `/v2` path suffix plus the 5 internal `tools/*` helper modules)

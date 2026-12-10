@@ -82,6 +82,10 @@ type Relay struct {
 	// gaugeAt is when the pending gauge was last refreshed; a drain refreshes
 	// it at most once per poll interval rather than after every batch.
 	gaugeAt time.Time
+	// gaugeBacklog is whether the gauges last showed entries pending: an
+	// empty claim then refreshes them, since another relay may have
+	// published what this one counted.
+	gaugeBacklog bool
 
 	// claimed tracks ids claimed by FetchPending that have not yet reached
 	// a terminal outcome (published / failed / attempts-incremented). On
@@ -552,6 +556,9 @@ func (r *Relay) poll(ctx context.Context) bool {
 	}
 
 	if len(entries) == 0 {
+		if r.gaugeBacklog && time.Since(r.gaugeAt) >= r.pollInterval {
+			r.updatePendingGauge(ctx)
+		}
 		return false
 	}
 
@@ -1026,6 +1033,19 @@ func (r *Relay) updatePendingGauge(ctx context.Context) {
 		return
 	}
 	r.metrics.pendingCount.Set(float64(count))
+	r.gaugeBacklog = count > 0
+
+	observer, ok := r.store.(OldestPendingObserver)
+	if !ok {
+		return
+	}
+	oldest, err := observer.OldestPending(ctx)
+	if err != nil {
+		r.logger.Error("outbox relay: oldest pending for metrics failed",
+			redact.Error(err))
+		return
+	}
+	r.metrics.oldestPending.set(oldest)
 }
 
 // recordLatency records relay publish latency if metrics are configured.

@@ -31,4 +31,5 @@
 
 ## Observability
 
-- River exposes its own metrics; the kit doesn't add wrappers.
+- `NewBacklogCollector(pool, opts...)` reports per queue `riverqueue_oldest_due_job_age_seconds` (how long the oldest due job has waited to start) and `riverqueue_discarded_jobs` (jobs River gave up on within `WithDiscardWindow`, default 1h), queried from `river_job` at scrape. `WithSchema` names River's schema, `WithScrapeTimeout` bounds the query (default 5s), a failed query is logged and leaves the gauges out of that scrape. The login needs SELECT on `river_job`.
+- Everything else (throughput, latencies) comes from River's own instrumentation.

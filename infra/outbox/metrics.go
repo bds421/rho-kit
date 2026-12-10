@@ -1,6 +1,9 @@
 package outbox
 
 import (
+	"sync/atomic"
+	"time"
+
 	"github.com/bds421/rho-kit/observability/v2/promutil"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -11,6 +14,7 @@ type Metrics struct {
 	relayLatency   prometheus.Histogram
 	publishedTotal prometheus.Counter
 	errorsTotal    prometheus.Counter
+	oldestPending  *oldestPendingAge
 }
 
 // MetricsOption configures Metrics.
@@ -63,12 +67,59 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name:      "errors_total",
 			Help:      "Total number of outbox publish errors (includes retries).",
 		}),
+		oldestPending: newOldestPendingAge(),
 	}
 
 	m.pendingCount = promutil.MustRegisterOrGet(cfg.registerer, m.pendingCount)
 	m.relayLatency = promutil.MustRegisterOrGet(cfg.registerer, m.relayLatency)
 	m.publishedTotal = promutil.MustRegisterOrGet(cfg.registerer, m.publishedTotal)
 	m.errorsTotal = promutil.MustRegisterOrGet(cfg.registerer, m.errorsTotal)
+	m.oldestPending = promutil.MustRegisterOrGet(cfg.registerer, m.oldestPending)
 
 	return m
+}
+
+// oldestPendingAge is the gauge outbox_oldest_pending_age_seconds. It
+// keeps when the oldest pending entry was created, as the relay last read
+// it, and turns that into an age at scrape time: a relay that stops
+// refreshing it (wedged in a publish, the database gone) shows an age
+// that keeps growing instead of one that freezes.
+type oldestPendingAge struct {
+	desc *prometheus.Desc
+	// createdAt is the oldest pending entry's creation in Unix
+	// nanoseconds; 0 when none is pending.
+	createdAt atomic.Int64
+	now       func() time.Time
+}
+
+func newOldestPendingAge() *oldestPendingAge {
+	return &oldestPendingAge{
+		desc: prometheus.NewDesc("outbox_oldest_pending_age_seconds",
+			"Seconds the oldest pending outbox entry has waited since it was written; 0 when none waits.",
+			nil, nil),
+		now: time.Now,
+	}
+}
+
+// set records the oldest pending entry's creation; the zero time means
+// none is pending.
+func (g *oldestPendingAge) set(createdAt time.Time) {
+	if createdAt.IsZero() {
+		g.createdAt.Store(0)
+		return
+	}
+	g.createdAt.Store(createdAt.UnixNano())
+}
+
+// Describe implements [prometheus.Collector].
+func (g *oldestPendingAge) Describe(ch chan<- *prometheus.Desc) { ch <- g.desc }
+
+// Collect implements [prometheus.Collector].
+func (g *oldestPendingAge) Collect(ch chan<- prometheus.Metric) {
+	var age float64
+	if at := g.createdAt.Load(); at != 0 {
+		// A process clock behind the database's yields a negative age.
+		age = max(g.now().Sub(time.Unix(0, at)).Seconds(), 0)
+	}
+	ch <- prometheus.MustNewConstMetric(g.desc, prometheus.GaugeValue, age)
 }

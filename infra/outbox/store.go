@@ -103,6 +103,19 @@ type Observer interface {
 	CountPending(ctx context.Context) (int64, error)
 }
 
+// OldestPendingObserver is an OPTIONAL capability an [Observer] may
+// implement: when the oldest pending entry was created. The relay detects
+// it by a type assertion and then reports the entry's age with its
+// [Metrics], so an alert sees an outbox that falls behind by how long it
+// lags, not only by how much waits. Kept apart from [Observer] so other
+// stores stay valid.
+type OldestPendingObserver interface {
+	// OldestPending returns the creation time of the oldest entry in
+	// pending status (including those awaiting their next_retry_at), or
+	// the zero time when none is pending.
+	OldestPending(ctx context.Context) (time.Time, error)
+}
+
 // Store is the full persistence contract — every production backend
 // implements all five roles. The split into [Inserter], [Claimer],
 // [Outcomer], [Janitor], and [Observer] exists so callers can declare

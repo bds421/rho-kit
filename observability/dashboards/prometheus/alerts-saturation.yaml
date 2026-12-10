@@ -91,6 +91,25 @@ groups:
             transactional writes.
           runbook_url: "https://github.com/bds421/rho-kit/blob/main/docs/ai/runbooks/outbox-backlog.md"
 
+      - alert: RhoKitOutboxEntryWaiting
+        # The count misses a few entries that wait long (a retry loop,
+        # a stuck route); their age does not. Needs a store that
+        # implements outbox.OldestPendingObserver (infra/outbox/postgres).
+        expr: |
+          max by (namespace, service) (outbox_oldest_pending_age_seconds) > 600
+        for: 10m
+        labels:
+          severity: warn
+          source: rho-kit
+        annotations:
+          summary: "Outbox entry waiting > 10m for {{ $labels.namespace }}/{{ $labels.service }}"
+          description: |
+            The oldest pending outbox entry has waited more than 10
+            minutes to be published for 10+ minutes. Consumers see
+            the change late — check relay errors, the broker, and
+            entries retried with backoff.
+          runbook_url: "https://github.com/bds421/rho-kit/blob/main/docs/ai/runbooks/outbox-backlog.md"
+
       - alert: RhoKitRedisPoolTimeouts
         # The redis pool exposes a snapshot timeout counter as a gauge
         # (redis_pool_timeouts = go-redis PoolStats().Timeouts, Set()

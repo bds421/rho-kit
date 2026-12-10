@@ -665,6 +665,16 @@ client := httpx.NewHTTPClient(10*time.Second, clientTLS)
 
 Set all three env vars together. If any is empty, TLS is disabled.
 
+To alert before a certificate ends, register
+`netutil.NewCertificateMetricsCollector(src, "internal")` over the
+`CertificateSource` (`infra.TLSCertSource` under the Builder). On every
+scrape it reads the source, so a reload shows at once, and reports
+`tls_certificate_expiry_timestamp_seconds{source, certificate}` for the
+leaf (`certificate="leaf"`: the server certificate, or the client
+certificate of a source without one) and for the trusted CA its chain ends
+in (`certificate="ca"`), also after either has ended. Alert on
+`tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`.
+
 `httpx/middleware/auth` and `grpcx/interceptor` both use
 `security/mtlsidentity` to normalize allowed SAN/CN identities. Use the same
 package for custom transports so DNS SANs, URI SANs, empty entries, and invalid
