@@ -97,8 +97,9 @@
   `WithLogger`). The outbox relay reports
   `outbox_oldest_pending_age_seconds` over a store that implements the new
   optional `outbox.OldestPendingObserver`, which `infra/outbox/postgres`
-  does (`Store.OldestPending`); the age grows at scrape while a relay is
-  wedged, and a relay whose claim comes back empty refreshes its gauges
+  does (`Store.OldestPending`), and has no series before such a store
+  reported; the age grows at scrape while a relay is wedged, and a relay
+  whose claim comes back empty refreshes its gauges at its first claim and
   when they last showed a backlog, since another replica may have drained
   it. `netutil.NewCertificateMetricsCollector(src, name)` reports
   `tls_certificate_expiry_timestamp_seconds` for the source's leaf and

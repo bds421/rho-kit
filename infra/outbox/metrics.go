@@ -83,13 +83,17 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 // keeps when the oldest pending entry was created, as the relay last read
 // it, and turns that into an age at scrape time: a relay that stops
 // refreshing it (wedged in a publish, the database gone) shows an age
-// that keeps growing instead of one that freezes.
+// that keeps growing instead of one that freezes. It has no series until
+// a store reported its oldest pending entry, so over a store without
+// [OldestPendingObserver] it is absent instead of a 0 that never moves.
 type oldestPendingAge struct {
 	desc *prometheus.Desc
 	// createdAt is the oldest pending entry's creation in Unix
 	// nanoseconds; 0 when none is pending.
 	createdAt atomic.Int64
-	now       func() time.Time
+	// reported is whether a store has reported its oldest pending entry.
+	reported atomic.Bool
+	now      func() time.Time
 }
 
 func newOldestPendingAge() *oldestPendingAge {
@@ -104,18 +108,23 @@ func newOldestPendingAge() *oldestPendingAge {
 // set records the oldest pending entry's creation; the zero time means
 // none is pending.
 func (g *oldestPendingAge) set(createdAt time.Time) {
-	if createdAt.IsZero() {
-		g.createdAt.Store(0)
-		return
+	var at int64
+	if !createdAt.IsZero() {
+		at = createdAt.UnixNano()
 	}
-	g.createdAt.Store(createdAt.UnixNano())
+	g.createdAt.Store(at)
+	g.reported.Store(true)
 }
 
 // Describe implements [prometheus.Collector].
 func (g *oldestPendingAge) Describe(ch chan<- *prometheus.Desc) { ch <- g.desc }
 
-// Collect implements [prometheus.Collector].
+// Collect implements [prometheus.Collector]. Before a store reported its
+// oldest pending entry it sends nothing.
 func (g *oldestPendingAge) Collect(ch chan<- prometheus.Metric) {
+	if !g.reported.Load() {
+		return
+	}
 	var age float64
 	if at := g.createdAt.Load(); at != 0 {
 		// A process clock behind the database's yields a negative age.

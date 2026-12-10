@@ -84,7 +84,8 @@ type Relay struct {
 	gaugeAt time.Time
 	// gaugeBacklog is whether the gauges last showed entries pending: an
 	// empty claim then refreshes them, since another relay may have
-	// published what this one counted.
+	// published what this one counted. It starts true, so the first empty
+	// claim fills the gauges once.
 	gaugeBacklog bool
 
 	// claimed tracks ids claimed by FetchPending that have not yet reached
@@ -291,6 +292,7 @@ func NewRelay(store RelayStore, publisher Publisher, logger *slog.Logger, opts .
 		publishTimeout:       defaultPublishTimeout,
 		claimed:              make(map[string]struct{}),
 		wake:                 make(chan struct{}, 1),
+		gaugeBacklog:         true,
 	}
 	for _, opt := range opts {
 		if opt == nil {

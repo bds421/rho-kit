@@ -32,8 +32,7 @@ func TestNewMetrics(t *testing.T) {
 	require.True(t, names["outbox_relay_latency_seconds"], "missing outbox_relay_latency_seconds")
 	require.True(t, names["outbox_published_total"], "missing outbox_published_total")
 	require.True(t, names["outbox_errors_total"], "missing outbox_errors_total")
-	require.True(t, names["outbox_oldest_pending_age_seconds"], "missing outbox_oldest_pending_age_seconds")
-	assert.Zero(t, gaugeValue(t, reg, "outbox_oldest_pending_age_seconds"))
+	require.False(t, names["outbox_oldest_pending_age_seconds"], "no age before a store reported one")
 }
 
 func TestNewMetrics_DefaultRegisterer(t *testing.T) {
@@ -119,7 +118,7 @@ func TestRelay_ReportsTheOldestPendingEntrysAge(t *testing.T) {
 }
 
 // TestRelay_OldestPendingFailureIsLogged: a store that cannot tell its
-// oldest entry leaves the age at 0 and logs, while the count still
+// oldest entry leaves the age out and logs, while the count still
 // updates.
 func TestRelay_OldestPendingFailureIsLogged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -138,7 +137,7 @@ func TestRelay_OldestPendingFailureIsLogged(t *testing.T) {
 		synctest.Wait()
 
 		assert.InDelta(t, 1, gaugeValue(t, reg, "outbox_pending_count"), 0)
-		assert.Zero(t, gaugeValue(t, reg, "outbox_oldest_pending_age_seconds"))
+		assert.False(t, hasMetric(t, reg, "outbox_oldest_pending_age_seconds"))
 		assert.Contains(t, logs.String(), "oldest pending for metrics failed")
 		stop()
 	})
@@ -155,4 +154,58 @@ func gaugeValue(t *testing.T, reg *prometheus.Registry, name string) float64 {
 	}
 	t.Fatalf("metric %s not found", name)
 	return 0
+}
+
+func hasMetric(t *testing.T, reg *prometheus.Registry, name string) bool {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// TestRelay_FirstEmptyClaimFillsTheGauges: a relay that starts on an
+// empty outbox reads the gauges once, so the age reads 0 instead of
+// staying absent until the first entry arrives.
+func TestRelay_FirstEmptyClaimFillsTheGauges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		relay := outbox.NewRelay(&oldestStore{fakeStore: &fakeStore{}}, &scriptedPublisher{}, quietLogger(),
+			outbox.WithPollInterval(time.Minute),
+			outbox.WithMetrics(outbox.NewMetrics(outbox.WithRegisterer(reg))),
+		)
+		stop := startRelay(t, relay)
+		synctest.Wait()
+
+		require.True(t, hasMetric(t, reg, "outbox_oldest_pending_age_seconds"))
+		assert.Zero(t, gaugeValue(t, reg, "outbox_oldest_pending_age_seconds"))
+		stop()
+	})
+}
+
+// TestRelay_StoreWithoutOldestPendingHasNoAge: over a store that cannot
+// tell its oldest entry the age is absent, not a 0 that never moves,
+// while the count still updates.
+func TestRelay_StoreWithoutOldestPendingHasNoAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{}
+		seed(t, store, 2)
+		reg := prometheus.NewRegistry()
+		relay := outbox.NewRelay(store, &scriptedPublisher{fail: map[string]bool{"msg-0": true}}, quietLogger(),
+			outbox.WithPollInterval(time.Minute),
+			outbox.WithMetrics(outbox.NewMetrics(outbox.WithRegisterer(reg))),
+		)
+		stop := startRelay(t, relay)
+		synctest.Wait()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		assert.InDelta(t, 1, gaugeValue(t, reg, "outbox_pending_count"), 0)
+		assert.False(t, hasMetric(t, reg, "outbox_oldest_pending_age_seconds"))
+		stop()
+	})
 }

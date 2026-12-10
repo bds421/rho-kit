@@ -461,9 +461,10 @@ entries until it ends.
 With `outbox.WithMetrics(outbox.NewMetrics())` the relay reports how many rows
 wait (`outbox_pending_count`) and, over a store that implements
 `outbox.OldestPendingObserver` such as `infra/outbox/postgres`, how long the
-oldest has waited (`outbox_oldest_pending_age_seconds`). The age is computed at
-scrape from the oldest row the relay last read, so it keeps growing while a
-relay is wedged; alert on it to catch a few rows that wait long, which the
+oldest has waited (`outbox_oldest_pending_age_seconds`; absent over another
+store, and until the store first reported). The age is computed at scrape
+from the oldest row the relay last read, so it keeps growing while a relay
+is wedged; alert on it to catch a few rows that wait long, which the
 count misses.
 
 For prompt delivery, call `relay.Wake()` after the transaction has successfully
