@@ -97,6 +97,21 @@
   the trusted CA its chain ends in, read on every scrape. The outbox
   dashboard shows the age and `RhoKitOutboxEntryWaiting` alerts on it.
 
+### crypto/envelope, crypto/envelope/pgcolumn (new module)
+
+- **feat: re-wrap a stored column of sealed values under the current key.**
+  `envelope.RewrapColumn(ctx, column, kek)` reads a `Column` in batches
+  (`WithRewrapBatch`, default 500), skips the values already under the
+  KEK's current key, re-wraps the others with `Encryptor.Rewrap` and
+  replaces each only where its row still holds the value read, so a run is
+  idempotent, a run that stopped half-way is finished by the next, and a
+  value a writer sealed meanwhile is kept. It returns a `RewrapCount`
+  (re-wrapped, current, changed, failed); a value it cannot re-wrap does
+  not stop the others. The new module `crypto/envelope/pgcolumn` is the
+  PostgreSQL `Column`: `New(querier, Spec{Schema, Table, Key, Value})`
+  reads in the order of a unique key column and quotes every name as an
+  identifier.
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml

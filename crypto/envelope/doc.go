@@ -9,7 +9,8 @@
 //   - Online rotation. Re-key by swapping the KEK; new writes use the
 //     new key version, old reads still work via the embedded key-version
 //     metadata. [Encryptor.Rewrap] re-keys an existing blob without
-//     touching plaintext or AAD, and [KeyID] tells which key a blob is under.
+//     touching plaintext or AAD, [KeyID] tells which key a blob is under,
+//     and [RewrapColumn] moves a stored column of them under the current key.
 //   - KMS integration. The KEK is pluggable behind the [KEK] interface.
 //     This package ships kekstatic for tests/dev; cloud KMS providers
 //     (AWS KMS, GCP KMS, Vault transit) live in their own subpackages

@@ -46,6 +46,7 @@ use (
 	./crypto/envelope/awskms
 	./crypto/envelope/azurekeyvault
 	./crypto/envelope/gcpkms
+	./crypto/envelope/pgcolumn
 	./crypto/envelope/vaulttransit
 	./data
 	./data/actionlog/postgres

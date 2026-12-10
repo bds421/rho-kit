@@ -17,6 +17,7 @@
 - `(*Encryptor).Encrypt(ctx, plaintext, aad)` — generates a fresh DEK, encrypts plaintext, wraps the DEK with the bound KEK. Returns a length-prefixed v3 blob.
 - `(*Encryptor).Decrypt(ctx, blob, aad)` — parses the blob, unwraps the DEK, verifies AAD, and decrypts.
 - `(*Encryptor).Rewrap(ctx, blob)` — re-wraps the embedded DEK under the current KEK version for online rotation without touching the plaintext (no AAD needed).
+- `envelope.RewrapColumn(ctx, column, kek, opts...)` — moves every value of a stored `Column` under the KEK's current key after a rotation: reads in batches (`WithRewrapBatch`, default 500), skips values already under the current key (`KeyID`), replaces each only where the row still holds the value read, and returns a `RewrapCount` (re-wrapped, current, changed by a writer, failed). Idempotent and resumable; a value it cannot re-wrap does not stop the others. `crypto/envelope/pgcolumn` is the PostgreSQL `Column` (`New(querier, Spec{Schema, Table, Key, Value})`, every name quoted as an identifier).
 - `KEK` interface — implemented by the KMS-specific sub-packages.
 - `envelope.NewBox(kek, purpose)` — seals values for one purpose, each bound to what it belongs to (`Seal(ctx, plain, binding...)`, `Open`); the caller AAD length-prefixes the purpose and each binding element (values sealed with the pre-v2.37.0 `purpose/binding...` AAD no longer open). `SealJSON` / `OpenJSON` seal a typed value as JSON.
 

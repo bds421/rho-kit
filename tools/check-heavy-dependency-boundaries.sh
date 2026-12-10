@@ -77,6 +77,7 @@ allowed_for_boundary_dep() {
             case "$gomod" in
                 app/postgres/go.mod|\
                 cmd/kit-migrate/go.mod|\
+                crypto/envelope/pgcolumn/go.mod|\
                 data/actionlog/postgres/go.mod|\
                 data/apikey/postgres/go.mod|\
                 data/approval/postgres/go.mod|\

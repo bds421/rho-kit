@@ -3,7 +3,7 @@
 | Alert on a TLS certificate or its CA about to end | `security/netutil.NewCertificateMetricsCollector` (`tls_certificate_expiry_timestamp_seconds`) | [security](docs/ai/security.md) |
 # Kit — Go Service Toolkit
 
-**Repo:** `github.com/bds421/rho-kit` (multi-module monorepo, 119 Go modules: 114 at the `/v2` path suffix plus the 5 internal `tools/*` helper modules)
+**Repo:** `github.com/bds421/rho-kit` (multi-module monorepo, 120 Go modules: 115 at the `/v2` path suffix plus the 5 internal `tools/*` helper modules)
 **Go:** 1.27+ | **License:** Apache 2.0
 
 Shared infrastructure library for rho platform microservices. Provides secure-by-default, composable packages so services focus on domain logic.
@@ -159,7 +159,7 @@ row you start from:
 | Retry transient failures, with full jitter and an HTTP answer's Retry-After | `resilience/retry` (`Policy.FullJitter`, `StatusError{Status, RetryAfter}`) | [resilience](docs/ai/resilience.md) |
 | Protect against cascading failure; a breaker per host or key, bounded | `resilience/circuitbreaker` (`NewKeyed`) | [resilience](docs/ai/resilience.md) |
 | Seal a credential or token at rest, bound to its record | `crypto/envelope.NewBox` over `crypto/envelope/kekstatic` or a KMS adapter | [security](docs/ai/security.md) |
-| Rotate a sealing key without losing what it sealed | `kekstatic.KEK.AddKey`/`Rotate`, `envelope.KeyID`, `Encryptor.Rewrap` | [security](docs/ai/security.md) |
+| Rotate a sealing key without losing what it sealed; re-wrap a stored column under the new key (batched, idempotent, resumable, a concurrent write wins) | `kekstatic.KEK.AddKey`/`Rotate`, `envelope.KeyID`, `Encryptor.Rewrap`; `envelope.RewrapColumn(ctx, column, kek)` over `crypto/envelope/pgcolumn/v2` (`New(querier, Spec{Schema, Table, Key, Value})`) | [security](docs/ai/security.md) |
 | Sign/verify webhooks (HMAC) | `crypto/signing` | [security](docs/ai/security.md) |
 | Verify JWTs (JWKS) | `security/jwtutil` | [security](docs/ai/security.md) |
 | Revoke JWTs after logout | `security/jwtutil/revocation` | [security](docs/ai/security.md) |

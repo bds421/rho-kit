@@ -2,7 +2,7 @@
 
 Packages: `crypto/encrypt`, `crypto/envelope`, `crypto/envelope/awskms`,
 `crypto/envelope/azurekeyvault`, `crypto/envelope/gcpkms`,
-`crypto/envelope/vaulttransit`, `crypto/signing`,
+`crypto/envelope/pgcolumn`, `crypto/envelope/vaulttransit`, `crypto/signing`,
 `security/jwtutil`, `security/jwtutil/revocation`, `security/apikey`,
 `data/apikey/postgres`, `httpx/middleware/apikey`, `app/apikey`,
 `auth/oauth2`, `auth/oauth2/redis`, `auth/saml`, `security/identity`, `crypto/masking`,
@@ -61,20 +61,34 @@ value that is not a current blob, and the KEK's error (such as
 
 ### Rotating a Sealing Key
 
-Add the new key, make it the one that seals, and reseal what the old key
+Add the new key, make it the one that seals, and re-wrap what the old key
 still holds before removing it. `envelope.KeyID` names the key a stored
 value is under; `Encryptor.Rewrap` moves a value to the sealing key without
-opening it.
+opening it, so it needs neither the purpose nor the binding.
+
+`envelope.RewrapColumn` does that for a stored column: it reads the values
+in batches, skips those under the current key, and replaces each only
+where its row still holds the value read. A run is idempotent, a run that
+stopped half-way is finished by the next, and a value a writer sealed
+meanwhile is kept. `crypto/envelope/pgcolumn` is the PostgreSQL column,
+read in the order of a unique key column; every name is quoted as an
+identifier.
 
 ```go
 kek, err := kekstatic.NewKEK("k1", oldKey32)
 err = kek.AddKey("k2", newKey32)
 err = kek.Rotate("k2")                       // k2 seals, k1 still opens
-if id, _ := envelope.KeyID(stored); id != kek.KeyID() {
-    stored, err = envelope.NewEncryptor(kek).Rewrap(ctx, stored)
-}
-err = kek.RemoveKey("k1")                    // once nothing is under k1
+
+column, err := pgcolumn.New(pool.Querier(ctx), pgcolumn.Spec{
+    Schema: "accounts", Table: "connections", Key: "id", Value: "sealed_token",
+})
+n, err := envelope.RewrapColumn(ctx, column, kek) // n.Rewrapped, n.Current, n.Changed, n.Failed
+err = kek.RemoveKey("k1")                    // once every column ran without error
 ```
+
+A value whose key the KEK does not hold counts as failed and does not stop
+the others; the run then returns an error, and the old key stays until a
+run passes.
 
 ### Byte Encryption
 
