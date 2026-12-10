@@ -687,7 +687,9 @@ scrape it reads the source, so a reload shows at once, and reports
 leaf (`certificate="leaf"`: the server certificate, or the client
 certificate of a source without one) and for the trusted CA its chain ends
 in (`certificate="ca"`), also after either has ended. Alert on
-`tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`.
+`tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`. The name is
+a static label value, one per source: a second collector of that name over
+another source is an error.
 
 `httpx/middleware/auth` and `grpcx/interceptor` both use
 `security/mtlsidentity` to normalize allowed SAN/CN identities. Use the same

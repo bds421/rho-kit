@@ -4,8 +4,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"reflect"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/bds421/rho-kit/observability/v2/promutil"
 )
 
 // CertificateExpiryMetric is the gauge of [CertificateMetricsCollector].
@@ -45,15 +49,17 @@ type CertificateMetricsCollector struct {
 
 // NewCertificateMetricsCollector builds the collector over src and
 // registers it. name is the static, bounded value of the "source" label
-// that tells several sources of one process apart, such as "internal".
-// If the registerer already holds an equal collector, that one is
-// returned.
+// that tells several sources of one process apart, such as "internal";
+// it must pass [promutil.ValidateStaticLabelValue]. If the registerer
+// already holds the collector of that name over the same source, that one
+// is returned; over another source it is an error, since one name must
+// not stand for two sources.
 func NewCertificateMetricsCollector(src CertificateSource, name string, opts ...MetricsOption) (*CertificateMetricsCollector, error) {
 	if src == nil {
 		return nil, errors.New("netutil: NewCertificateMetricsCollector requires a non-nil source")
 	}
-	if name == "" {
-		return nil, errors.New("netutil: NewCertificateMetricsCollector requires a non-empty source name")
+	if err := promutil.ValidateStaticLabelValue("source name", name); err != nil {
+		return nil, fmt.Errorf("netutil: NewCertificateMetricsCollector: %w", err)
 	}
 	cfg := metricsConfig{registerer: prometheus.DefaultRegisterer}
 	for _, opt := range opts {
@@ -71,6 +77,9 @@ func NewCertificateMetricsCollector(src CertificateSource, name string, opts ...
 	if err := cfg.registerer.Register(c); err != nil {
 		if are, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
 			if existing, ok := are.ExistingCollector.(*CertificateMetricsCollector); ok {
+				if !sameSource(existing.source, src) {
+					return nil, fmt.Errorf("netutil: certificate metrics collector %q already registered over another source", name)
+				}
 				return existing, nil
 			}
 			return nil, errors.New("netutil: certificate metrics collector already registered with a different type")
@@ -78,6 +87,15 @@ func NewCertificateMetricsCollector(src CertificateSource, name string, opts ...
 		return nil, err
 	}
 	return c, nil
+}
+
+// sameSource reports whether a and b are the same source. A source of a
+// type that cannot be compared counts as another, so it never panics.
+func sameSource(a, b CertificateSource) bool {
+	if reflect.TypeOf(a) != reflect.TypeOf(b) || !reflect.TypeOf(a).Comparable() {
+		return false
+	}
+	return a == b
 }
 
 // Describe implements [prometheus.Collector].

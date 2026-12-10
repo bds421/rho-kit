@@ -12,6 +12,7 @@ require (
 	github.com/bds421/rho-kit/authz/v2 v2.89.0
 	github.com/bds421/rho-kit/core/v2 v2.89.0
 	github.com/bds421/rho-kit/crypto/v2 v2.89.0
+	github.com/bds421/rho-kit/observability/v2 v2.89.0
 	github.com/bds421/rho-kit/resilience/v2 v2.89.0
 	github.com/lestrrat-go/jwx/v4 v4.6.0
 	github.com/prometheus/client_golang v1.25.0
@@ -21,7 +22,6 @@ require (
 )
 
 require (
-	github.com/bds421/rho-kit/observability/v2 v2.89.0 // indirect
 	github.com/bds421/rho-mclock v0.3.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v6 v6.0.1 // indirect
@@ -37,6 +37,7 @@ require (
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
+	github.com/sony/gobreaker/v2 v2.4.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect

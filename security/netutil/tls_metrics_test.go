@@ -9,12 +9,15 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bds421/rho-kit/observability/v2/promutil"
 )
 
 // issued is a certificate with its key, to sign others with.
@@ -174,8 +177,10 @@ func TestCertificateMetricsCollector_FollowsAReload(t *testing.T) {
 func TestNewCertificateMetricsCollector_RejectsMisuseAndReuses(t *testing.T) {
 	_, err := NewCertificateMetricsCollector(nil, "internal")
 	require.Error(t, err)
-	_, err = NewCertificateMetricsCollector(staticSource{}, "")
-	require.Error(t, err)
+	for _, name := range []string{"", "two words", "bad\x00name", strings.Repeat("n", promutil.MaxStaticLabelValueBytes+1)} {
+		_, err = NewCertificateMetricsCollector(staticSource{}, name)
+		require.ErrorIs(t, err, promutil.ErrInvalidLabelValue, "%q", name)
+	}
 	_, err = NewCertificateMetricsCollector(staticSource{}, "internal", nil)
 	require.Error(t, err)
 	assert.Panics(t, func() { WithRegisterer(nil) })
@@ -186,4 +191,28 @@ func TestNewCertificateMetricsCollector_RejectsMisuseAndReuses(t *testing.T) {
 	second, err := NewCertificateMetricsCollector(staticSource{}, "internal", WithRegisterer(reg))
 	require.NoError(t, err)
 	assert.Same(t, first, second)
+}
+
+// One source name stands for one source: a second collector of that name
+// over another source is refused instead of reporting the first one's
+// certificates; another name registers on its own.
+func TestNewCertificateMetricsCollector_RefusesANameTakenByAnotherSource(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	first := staticSource{cas: x509.NewCertPool()}
+	_, err := NewCertificateMetricsCollector(first, "internal", WithRegisterer(reg))
+	require.NoError(t, err)
+
+	_, err = NewCertificateMetricsCollector(staticSource{cas: x509.NewCertPool()}, "internal", WithRegisterer(reg))
+	require.ErrorContains(t, err, "another source")
+	_, err = NewCertificateMetricsCollector(uncomparableSource{}, "internal", WithRegisterer(reg))
+	require.ErrorContains(t, err, "another source", "a source that cannot be compared is another")
+
+	_, err = NewCertificateMetricsCollector(staticSource{cas: x509.NewCertPool()}, "public", WithRegisterer(reg))
+	require.NoError(t, err)
+}
+
+// uncomparableSource is a source whose type == would panic on.
+type uncomparableSource struct {
+	staticSource
+	_ []byte
 }
