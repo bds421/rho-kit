@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.89.0 h1:0d31fiJ1CroVtiFVfJb82chWm8rIJBbudzlZIFRa5Ko=
-github.com/bds421/rho-kit/core/v2 v2.89.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/observability/v2 v2.89.0 h1:IAcgxbAgMM2RtJvCxy3WvI+BBQ7OP4AQRaGVQ1j5pBg=
-github.com/bds421/rho-kit/observability/v2 v2.89.0/go.mod h1:1eBn8tJ+OASA2CsqZnK5FpH1PlelBQbvJ/a2om2vru0=
+github.com/bds421/rho-kit/core/v2 v2.90.0 h1:XlifK4veYl5K0uYN1iAy/fGiTs3SsLjPdgJttXyHRWA=
+github.com/bds421/rho-kit/core/v2 v2.90.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
+github.com/bds421/rho-kit/observability/v2 v2.90.0 h1:ysoqLVt52AOj+DOCtnaA0JQmVMy0BYT+UnIhB8C5s1s=
+github.com/bds421/rho-kit/observability/v2 v2.90.0/go.mod h1:NlRL/3bTfLzys9b747IsrQH09L7sJ3zr0k5LR4GH7VQ=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
