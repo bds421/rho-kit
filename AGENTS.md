@@ -1,6 +1,3 @@
-| Alert on River jobs that wait or were discarded | `data/queue/riverqueue.NewBacklogCollector` (`riverqueue_oldest_due_job_age_seconds`, `riverqueue_discarded_jobs` per queue) | [database](docs/ai/sqldb.md) |
-| Alert on an outbox that falls behind | `outbox.NewMetrics` + a store that implements `outbox.OldestPendingObserver` (`outbox_oldest_pending_age_seconds`) | [messaging](docs/ai/messaging.md) |
-| Alert on a TLS certificate or its CA about to end | `security/netutil.NewCertificateMetricsCollector` (`tls_certificate_expiry_timestamp_seconds`) | [security](docs/ai/security.md) |
 # Kit — Go Service Toolkit
 
 **Repo:** `github.com/bds421/rho-kit` (multi-module monorepo, 120 Go modules: 115 at the `/v2` path suffix plus the 5 internal `tools/*` helper modules)
@@ -169,6 +166,7 @@ row you start from:
 | Obtain outbound OAuth client-credentials token | `auth/oauth2.NewClientCredentials` (lifecycle component; deadline-safe serialized refresh + health/metrics) | [security](docs/ai/security.md) |
 | Read the canonical authenticated principal | `security/identity` (`FromContext`; mapped verified claims only) | [security](docs/ai/security.md) |
 | mTLS between services | `security/netutil` | [security](docs/ai/security.md) |
+| Alert on a TLS certificate or its CA about to end | `security/netutil.NewCertificateMetricsCollector` (`tls_certificate_expiry_timestamp_seconds`) | [security](docs/ai/security.md) |
 | Prevent SSRF; pause a called host that keeps failing | `security/netutil` (`NewEgressClient` for URLs callers name: connect-time guard, host-and-port allowlist into internal ranges, safe redirects; `WithEgressBreaker` a circuit breaker per host) | [security](docs/ai/security.md) |
 | Validate structs | `core/validate` | [utilities](docs/ai/utilities.md) |
 | Cursor pagination | `httpx/pagination` | [utilities](docs/ai/utilities.md) |
@@ -222,6 +220,7 @@ row you start from:
 | Tamper-evident audit log (implementation: HMAC chain, Store, VerifyChain) | `observability/auditlog` (in-process `MemoryStore`) → `observability/auditlog/postgres` (durable, schema via `cmd/kit-migrate auditlog`; `MigrationsInSchema` + `WithSchema` for tables in a chosen schema; `WithAppendHook` writes in each append's transaction; inside `infra/sqldb/pgx` `Pool.InTx` a success appends right before COMMIT, a refusal right after the end) | [observability](docs/ai/observability.md) |
 | Tamper-evident audit log (Builder wiring as an app.Module) | `app/auditlog` (thin bridge; pass to `app.Builder.With(...)`) | [observability](docs/ai/observability.md) |
 | Transactional outbox (at-least-once messaging, DB + broker) | `infra/outbox` (Relay) + `infra/outbox/postgres` (durable Store; schema via `cmd/kit-migrate outbox`; `WithTx`/`RequireTx` for caller-tx atomicity; `MigrationsInSchema` + `WithSchema`/`WithInboxSchema` for tables in a chosen schema; `WithNotify` + `Listen` wake a relay in another process) | [messaging](docs/ai/messaging.md) |
+| Alert on an outbox that falls behind | `outbox.NewMetrics` + a store that implements `outbox.OldestPendingObserver` (`outbox_oldest_pending_age_seconds`) | [messaging](docs/ai/messaging.md) |
 | Transactional inbox (dedupe inbound delivery + local work in one DB transaction) | `infra/inbox/postgres` (`Process` / `ProcessInTx`; schema is co-published by `cmd/kit-migrate outbox`) | [messaging](docs/ai/messaging.md) |
 | Distributed tracing helpers | `observability/tracing` | [observability](docs/ai/observability.md) |
 | RFC 7807 problem-details responses | `httpx/problemdetails` | [http](docs/ai/http.md) |
@@ -238,6 +237,7 @@ row you start from:
 | Keep schema migrations expand-only in a test, with a rollback floor | `testing/expandonly` (PostgreSQL's parser, pg_query, cgo: a goose Up section that drops, renames, retypes or tightens what the previous release uses fails unless the file declares `-- contract: vX.Y.Z <why>`; a `DROP INDEX IF EXISTS` of an index only that file creates passes, so a failed concurrent build is retried; DO blocks through their PL/pgSQL; the floor file holds the newest declared release) | [database](docs/ai/sqldb.md) |
 | NATS JetStream messaging | `infra/messaging/natsbackend` | [messaging](docs/ai/messaging.md) |
 | Postgres-backed durable job queue; recurring tasks, a second role that works only its own queues without leading, and a stop that lets running jobs finish | `data/queue/riverqueue` (`periodic.Registry`: `Client`, `QueueClient`, `InsertOnly`; `periodic.Run(client, periodic.WithSoftStop(soft, hard))` under `infra.BackgroundWith(name, fn, lifecycle.StopBudget(soft+hard))`) | [database](docs/ai/sqldb.md) |
+| Alert on River jobs that wait or were discarded | `data/queue/riverqueue.NewBacklogCollector` (`riverqueue_oldest_due_job_age_seconds`, `riverqueue_discarded_jobs` per queue) | [database](docs/ai/sqldb.md) |
 | Leader election | `infra/leaderelection` (`pgadvisory`/`redislock`) | [redis](docs/ai/redis.md) |
 | Run scheduled tasks (cron) | `runtime/cron` (Scheduler) | [utilities](docs/ai/utilities.md) |
 | Persist cron schedules across restarts (operator-editable) | `data/cron/pgstore` (Add/Upsert/Remove/Enable/List + ApplyTo wires enabled records to a runtime/cron.Scheduler given a jobs map) | [database](docs/ai/sqldb.md) |
