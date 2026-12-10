@@ -22,6 +22,15 @@
   answers in RFC 9457 problem details maps each to its own type instead of
   rewriting the `{error, code}` envelope. Unset, the answers are unchanged.
 
+### infra/sqldb/pgx
+
+- **feat: `Config.Tracer` traces the pool's statements.** A
+  `pgx.QueryTracer` on the config is set on every connection of the pool,
+  so a test records the statements an operation sends through the store's
+  own pool (inside `InTx` too) instead of running it in a transaction of a
+  separately traced pool. A tracer that also implements pgx's batch, copy,
+  prepare, connect, acquire or release tracer interfaces traces those too.
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml

@@ -12,6 +12,7 @@
 // undoes only its own writes. A ctx kept past its transaction fails with
 // [ErrTxDone]. [Config.RefuseNestedAcquire] makes test pools fail any
 // acquire made while ctx carries an open transaction of the same pool.
+// [Config.Tracer] traces the statements every connection of the pool sends.
 //
 // Postgres features available natively through pgx:
 //
@@ -53,8 +54,7 @@ import (
 )
 
 // Config bundles the pgxpool tuning knobs the kit wants to be opinionated
-// about. Anything not exposed here can be set on the underlying
-// `pgxpool.Config` returned by [ConfigToPgxPool].
+// about; [Connect] builds the pool from it.
 type Config struct {
 	// DSN is the libpq-style connection string. The sslmode parameter is
 	// inspected at Connect time and must be require/verify-ca/verify-full.
@@ -87,6 +87,16 @@ type Config struct {
 	// reused across requests. Returning false or an error discards the
 	// connection.
 	PrepareConn func(ctx context.Context, conn *pgx.Conn) (bool, error)
+
+	// Tracer, when set, traces every connection of the pool: each query it
+	// sends, and batches, COPY, prepares and connects when it also
+	// implements the matching pgx tracer interface (pgx.BatchTracer,
+	// pgx.CopyFromTracer, pgx.PrepareTracer, pgx.ConnectTracer) and
+	// acquires and releases when it implements pgxpool.AcquireTracer or
+	// pgxpool.ReleaseTracer. Use it to record the statements an operation
+	// sends, in a test or for tracing; queries inside [Pool.InTx] run on the
+	// pool's connections and are traced too.
+	Tracer pgx.QueryTracer
 
 	// RefuseNestedAcquire makes the pool refuse a connection to code whose
 	// ctx carries an open transaction on another connection of this pool
@@ -154,6 +164,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("client_certificate_configured", c.ClientCertificate != nil),
 		slog.Bool("allow_plaintext_loopback_for_tests", c.AllowPlaintextLoopbackForTests),
 		slog.Bool("allow_sslmode_require", c.AllowSSLModeRequire),
+		slog.Bool("tracer_configured", c.Tracer != nil),
 		slog.Bool("refuse_nested_acquire", c.RefuseNestedAcquire),
 		slog.Duration("after_end_timeout", c.AfterEndTimeout),
 		slog.Int("max_conns", int(c.MaxConns)),
@@ -238,6 +249,9 @@ func Connect(ctx context.Context, cfg Config) (*Pool, error) {
 	}
 	if cfg.PrepareConn != nil {
 		pcfg.PrepareConn = cfg.PrepareConn
+	}
+	if cfg.Tracer != nil {
+		pcfg.ConnConfig.Tracer = cfg.Tracer
 	}
 	if cfg.RefuseNestedAcquire {
 		(&nestedAcquireGuard{}).install(pcfg)

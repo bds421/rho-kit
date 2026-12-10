@@ -341,6 +341,16 @@ failed requests. It refuses when a connection is free, which a test pool
 with spare connections always has; transactions put into the context with
 `WithTx` are recognised as well.
 
+### Tracing the statements an operation sends
+
+`pgxbackend.Config{Tracer: t}` puts a `pgx.QueryTracer` on every
+connection of the pool, so it sees each statement a store sends through
+`Pool.Querier`, inside `InTx` as well. A tracer that also implements
+`pgx.BatchTracer`, `pgx.CopyFromTracer`, `pgx.PrepareTracer`,
+`pgx.ConnectTracer`, `pgxpool.AcquireTracer` or `pgxpool.ReleaseTracer`
+traces those too. A test records the statements of one operation on the
+store's own pool; production uses it for query tracing.
+
 ### A pool for background work
 
 Background work (an outbox relay, a job worker) can keep connections the

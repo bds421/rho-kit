@@ -149,7 +149,7 @@ row you start from:
 | Event streaming (fan-out) | `data/stream/redisstream` | [redis](docs/ai/redis.md) |
 | Task queue (single consumer) | `data/queue/redisqueue` | [redis](docs/ai/redis.md) |
 | Cross-service messaging | `infra/messaging` interfaces + backend | [messaging](docs/ai/messaging.md) |
-| Connect to PostgreSQL | `infra/sqldb`, `infra/sqldb/pgx` | [database](docs/ai/sqldb.md) |
+| Connect to PostgreSQL | `infra/sqldb`, `infra/sqldb/pgx` (`Config.Tracer` traces every statement of the pool) | [database](docs/ai/sqldb.md) |
 | Call another module's service inside a transaction on the same connection; fail a test that takes a second connection inside one | `infra/sqldb/pgx` (`Pool.InTx` nests as a savepoint, `Pool.Querier(ctx)` as sqlc's DBTX, `TxFromContext` for River's `InsertTx`, `BeforeCommit` and `BeforeCommitLast` for work right before COMMIT, `AfterEnd` for work after it, `Config.RefuseNestedAcquire`) | [database](docs/ai/sqldb.md) |
 | Retry only the database errors that pass, set aside work that fails on its own data | `infra/sqldb/pgx.IsTransient` (context ended, connection, timeout, never sent, SQLSTATE classes 08, 40, 53, 57, 58) | [database](docs/ai/sqldb.md) |
 | Route reads to Postgres replicas (primary + N replicas, round-robin, auto failover) | `infra/sqldb/readreplica` (RoutingPool, `Acquire(..., WithReadOnly())`) | [database](docs/ai/sqldb.md) |
