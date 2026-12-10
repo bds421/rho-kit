@@ -50,6 +50,8 @@ type moduleConfig struct {
 	registerer prometheus.Registerer
 	instance   string
 	alternate  bool
+	// nonCritical keeps the service ready while the database is down.
+	nonCritical bool
 }
 
 // migrationSet is one goose migration tree tracked in its own version table.
@@ -158,6 +160,17 @@ func WithInstance(name string) Option {
 	}
 	return func(c *moduleConfig) {
 		c.instance = name
+	}
+}
+
+// WithNonCriticalHealth reports the pool's health check as non-critical: a
+// failed ping degrades the readiness answer (200) instead of failing it
+// (503). By default the check is critical, so a service that lost its
+// database leaves the load balancer instead of failing every request; use
+// this only for a service that keeps serving without its database.
+func WithNonCriticalHealth() Option {
+	return func(c *moduleConfig) {
+		c.nonCritical = true
 	}
 }
 
@@ -439,7 +452,8 @@ func (m *pgxModule) HealthChecks() []health.DependencyCheck {
 	pool := m.pool
 	return []health.DependencyCheck{
 		{
-			Name: m.check,
+			Name:     m.check,
+			Critical: !m.cfg.nonCritical,
 			Check: func(ctx context.Context) string {
 				if err := pool.Ping(ctx); err != nil {
 					return health.StatusUnhealthy

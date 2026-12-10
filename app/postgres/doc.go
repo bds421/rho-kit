@@ -32,6 +32,11 @@
 // [AlternateOf], pgxbackend.WithPool also sends the queries of services
 // built on the main pool to it.
 //
+// The pool's health check is critical: a failed ping answers readiness
+// with 503, so a service that lost its database leaves the load balancer.
+// [WithNonCriticalHealth] only degrades the answer, for a service that keeps
+// serving without its database.
+//
 // Failure semantics: Module panics if cfg.DSN is empty; the pgx package's
 // Connect rejects non-loopback DSNs that disable TLS so misconfigured
 // sslmode values fail closed.

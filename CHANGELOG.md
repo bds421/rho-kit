@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### app/postgres
+
+- **fix: a service that lost its database is not ready.** The pool's health
+  check (`postgres`, and `postgres-<name>` of a `Named` pool) is critical:
+  a failed ping answers readiness with 503 instead of 200 degraded, as the
+  Redis module's check does, so the load balancer stops sending requests
+  that would all fail. A service that keeps serving without its database
+  passes `postgres.WithNonCriticalHealth()` to keep the previous answer; a
+  service that added a critical ping of its own can drop it.
+
 ## v2.89.0 — 2026-12-09
 
 ### auth/saml
