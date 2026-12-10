@@ -2,8 +2,8 @@ github.com/bds421/rho-kit/core/v2 v2.92.0 h1:HM8O9+RtFo33N2cfQsOgMWw8l8sYuCm9jph
 github.com/bds421/rho-kit/core/v2 v2.92.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/open-feature/go-sdk v1.20.0 h1:cQV15LaPAQi1bLEoR2KHlzVxm6UuEqrohJ7qXVq+ZAk=
-github.com/open-feature/go-sdk v1.20.0/go.mod h1:lnLzUUPhw3J9gfj1utYmc7vXG9eM0apShLvr/rGAyCs=
+github.com/open-feature/go-sdk v1.20.1 h1:HXSvpFCPBh+JOZbky2vW9wxT+GObZSJiHgIzPQ+hs/Q=
+github.com/open-feature/go-sdk v1.20.1/go.mod h1:Oav12dNgWWmBwmuGSE7ZghgMOcAzx9oN2QJwRENHzBM=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
