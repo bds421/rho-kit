@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.91.0 — 2026-12-10
+
+### crypto/envelope
+
+- **feat: one process seals what only another opens.**
+  `crypto/envelope/kekhpke` is an asymmetric KEK: each DEK is sealed with
+  HPKE (RFC 9180, `crypto/hpke`) to a public key. `NewSealer(id, pub)`
+  only wraps and opens nothing (`ErrSealOnly`); `NewKEK(id, priv)` wraps
+  and unwraps and rotates like `kekstatic` (`AddKey`, `Rotate`,
+  `RemoveKey`, `Close`). Keys are `crypto/hpke` keys of any KEM: X-Wing for
+  keys made in Go, X25519 or a NIST curve for PEM keys made with openssl
+  (`ParsePrivateKeyPEM`, `ParsePublicKeyPEM`). The key ID is bound into
+  each wrap.
+- **feat: values move from one kind of KEK to another.**
+  `envelope.WithOlder(current, older...)` wraps with `current` and unwraps
+  with the first KEK that opens a wrap, so `RewrapColumn` moves values a
+  symmetric key sealed under an asymmetric one.
+
+### crypto/envelope/pgcolumn
+
+- **feat: a column whose rows are under different KEKs re-wraps one part
+  at a time.** `Spec.Where` is the program's own SQL condition; every
+  statement reads and replaces only the rows it holds for.
+
 ## v2.90.0 — 2026-12-10
 
 ### app/postgres

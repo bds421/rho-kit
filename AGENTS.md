@@ -155,8 +155,9 @@ row you start from:
 | Route reads to Postgres replicas (primary + N replicas, round-robin, auto failover) | `infra/sqldb/readreplica` (RoutingPool, `Acquire(..., WithReadOnly())`) | [database](docs/ai/sqldb.md) |
 | Retry transient failures, with full jitter and an HTTP answer's Retry-After | `resilience/retry` (`Policy.FullJitter`, `StatusError{Status, RetryAfter}`) | [resilience](docs/ai/resilience.md) |
 | Protect against cascading failure; a breaker per host or key, bounded | `resilience/circuitbreaker` (`NewKeyed`) | [resilience](docs/ai/resilience.md) |
-| Seal a credential or token at rest, bound to its record | `crypto/envelope.NewBox` over `crypto/envelope/kekstatic` or a KMS adapter | [security](docs/ai/security.md) |
-| Rotate a sealing key without losing what it sealed; re-wrap a stored column under the new key (batched, idempotent, resumable, a concurrent write wins) | `kekstatic.KEK.AddKey`/`Rotate`, `envelope.KeyID`, `Encryptor.Rewrap`; `envelope.RewrapColumn(ctx, column, kek)` over `crypto/envelope/pgcolumn/v2` (`New(querier, Spec{Schema, Table, Key, Value})`) | [security](docs/ai/security.md) |
+| Seal a credential or token at rest, bound to its record | `crypto/envelope.NewBox` over `crypto/envelope/kekstatic` or a KMS adapter |
+| Seal in one process what only another opens (the sealer holds a public key) | `crypto/envelope/kekhpke` (`NewSealer(id, pub)`, `NewKEK(id, priv)` over `crypto/hpke` keys, X-Wing or X25519; `ParsePrivateKeyPEM`/`ParsePublicKeyPEM` for openssl keys); `envelope.WithOlder(current, older...)` opens what another kind of KEK sealed | [security](docs/ai/security.md) |
+| Rotate a sealing key without losing what it sealed; re-wrap a stored column under the new key (batched, idempotent, resumable, a concurrent write wins) | `kekstatic.KEK.AddKey`/`Rotate`, `envelope.KeyID`, `Encryptor.Rewrap`; `envelope.RewrapColumn(ctx, column, kek)` over `crypto/envelope/pgcolumn/v2` (`New(querier, Spec{Schema, Table, Key, Value, Where})`, `Where` for a column whose rows are under different KEKs) | [security](docs/ai/security.md) |
 | Sign/verify webhooks (HMAC) | `crypto/signing` | [security](docs/ai/security.md) |
 | Verify JWTs (JWKS) | `security/jwtutil` | [security](docs/ai/security.md) |
 | Revoke JWTs after logout | `security/jwtutil/revocation` | [security](docs/ai/security.md) |
@@ -208,7 +209,7 @@ row you start from:
 | Postgres-backed idempotency | `data/idempotency/pgstore` | [database](docs/ai/sqldb.md) |
 | PASETO v4 token issuance / verification | `crypto/paseto` | [security](docs/ai/security.md) |
 | Argon2id password hashing | `crypto/passhash` | [security](docs/ai/security.md) |
-| Envelope encryption (DEK + KEK) | `crypto/envelope`, `crypto/envelope/kekstatic` | [security](docs/ai/security.md) |
+| Envelope encryption (DEK + KEK) | `crypto/envelope`, `crypto/envelope/kekstatic`, `crypto/envelope/kekhpke` | [security](docs/ai/security.md) |
 | Wrap envelope DEKs with managed KMS / Vault | `crypto/envelope/awskms`, `crypto/envelope/azurekeyvault`, `crypto/envelope/gcpkms`, `crypto/envelope/vaulttransit` | [security](docs/ai/security.md) |
 | RED metrics for HTTP/gRPC handlers | `observability/redmetrics` | [observability](docs/ai/observability.md) |
 | Go runtime metrics | `observability/runtimemetrics` | [observability](docs/ai/observability.md) |

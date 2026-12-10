@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -147,6 +148,23 @@ func TestRewrapColumnThroughTheAdapter(t *testing.T) {
 	for k, v := range db.values {
 		if id, _ := envelope.KeyID(v); id != "k-new" {
 			t.Errorf("value %d under %q", k, id)
+		}
+	}
+}
+
+// A column limited by Where reads and replaces only the rows it holds for.
+func TestWhereLimitsEveryStatement(t *testing.T) {
+	db := &table{values: map[int64][]byte{}}
+	column, err := pgcolumn.New(db, pgcolumn.Spec{Table: "t", Key: "id", Value: "sealed", Where: "kind = 'remote'"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = column.Read(t.Context(), nil, 10)
+	_, _ = column.Read(t.Context(), int64(3), 10)
+	_, _ = column.Replace(t.Context(), int64(3), []byte("a"), []byte("b"))
+	for _, sql := range db.sql {
+		if !strings.Contains(sql, ` AND (kind = 'remote')`) {
+			t.Errorf("%q is not limited", sql)
 		}
 	}
 }

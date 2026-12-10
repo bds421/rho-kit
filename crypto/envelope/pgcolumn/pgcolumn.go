@@ -11,7 +11,8 @@
 // key), a batch after the last key read, and replaces a value with
 // UPDATE … WHERE key = $1 AND value = $2, so a value a writer changed
 // since it was read is not matched. Every name is quoted as an
-// identifier; none is ever spliced into SQL as text.
+// identifier; none is ever spliced into SQL as text. Spec.Where, a
+// condition that limits the column to some rows, is the program's own SQL.
 //
 // The key column is scanned into and passed back as a Go value, so its
 // type must be one pgx reads and writes as itself: integers, text, uuid,
@@ -48,6 +49,11 @@ type Spec struct {
 	// Value is the bytea column of sealed values. NULL and empty values
 	// are skipped.
 	Value string
+	// Where, if set, limits the column to the rows it holds true for, as a
+	// condition in SQL: a column whose rows are sealed under different
+	// KEKs is re-wrapped one part at a time. It is the program's own text,
+	// which reads and replaces only those rows; never build it from input.
+	Where string
 }
 
 // Column is a column of sealed values in PostgreSQL; it implements
@@ -70,11 +76,15 @@ func New(db pgxbackend.Querier, spec Spec) (*Column, error) {
 		table = pgx.Identifier{spec.Schema, spec.Table}
 	}
 	t, k, v := table.Sanitize(), pgx.Identifier{spec.Key}.Sanitize(), pgx.Identifier{spec.Value}.Sanitize()
+	var where string // the program's own condition (Spec.Where)
+	if spec.Where != "" {
+		where = " AND (" + spec.Where + ")"
+	}
 	return &Column{
 		db:    db,
-		first: fmt.Sprintf("SELECT %[2]s, %[3]s FROM %[1]s WHERE octet_length(%[3]s) > 0 ORDER BY %[2]s LIMIT $1", t, k, v),
-		next:  fmt.Sprintf("SELECT %[2]s, %[3]s FROM %[1]s WHERE %[2]s > $2 AND octet_length(%[3]s) > 0 ORDER BY %[2]s LIMIT $1", t, k, v),
-		write: fmt.Sprintf("UPDATE %[1]s SET %[3]s = $3 WHERE %[2]s = $1 AND %[3]s = $2", t, k, v),
+		first: fmt.Sprintf("SELECT %[2]s, %[3]s FROM %[1]s WHERE octet_length(%[3]s) > 0%[4]s ORDER BY %[2]s LIMIT $1", t, k, v, where),
+		next:  fmt.Sprintf("SELECT %[2]s, %[3]s FROM %[1]s WHERE %[2]s > $2 AND octet_length(%[3]s) > 0%[4]s ORDER BY %[2]s LIMIT $1", t, k, v, where),
+		write: fmt.Sprintf("UPDATE %[1]s SET %[3]s = $3 WHERE %[2]s = $1 AND %[3]s = $2%[4]s", t, k, v, where),
 	}, nil
 }
 

@@ -12,7 +12,8 @@
 //     touching plaintext or AAD, [KeyID] tells which key a blob is under,
 //     and [RewrapColumn] moves a stored column of them under the current key.
 //   - KMS integration. The KEK is pluggable behind the [KEK] interface.
-//     This package ships kekstatic for tests/dev; cloud KMS providers
+//     This package ships kekstatic for tests/dev and kekhpke, an
+//     asymmetric KEK whose sealer holds only a public key; cloud KMS providers
 //     (AWS KMS, GCP KMS, Vault transit) live in their own subpackages
 //     so consumers only pull the SDK they use. [Box] seals values for one
 //     purpose, each bound to what it belongs to.

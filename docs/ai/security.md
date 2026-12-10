@@ -42,8 +42,9 @@ A credential, token or other value kept in a database column is sealed
 with `crypto/envelope`: `envelope.NewBox(kek, purpose)` seals each value
 under a fresh data key wrapped by the KEK, bound to the purpose and to
 what it belongs to, so a value copied to another record, tenant or purpose
-fails to open. The KEK is a `kekstatic.KEK` of keys the service holds, or
-one of the KMS adapters below.
+fails to open. The KEK is a `kekstatic.KEK` of keys the service holds, a
+`kekhpke` KEK where one process seals and another opens, or one of the
+KMS adapters below.
 
 ```go
 kek, err := kekstatic.NewKEK("k1", key32) // the key that seals
@@ -89,6 +90,28 @@ err = kek.RemoveKey("k1")                    // once every column ran without er
 A value whose key the KEK does not hold counts as failed and does not stop
 the others; the run then returns an error, and the old key stays until a
 run passes.
+
+A column whose rows are sealed under different KEKs is re-wrapped one part
+at a time: `Spec.Where` is the program's own SQL condition that limits the
+statements to those rows. To move values to another kind of KEK, open them
+with `envelope.WithOlder(current, older...)`, which wraps with `current` and
+unwraps with the first KEK that opens a wrap.
+
+### Sealing in One Process, Opening in Another
+
+`crypto/envelope/kekhpke` wraps each DEK with HPKE (the key's KEM: X-Wing
+for keys made in Go, X25519 or a NIST curve for PEM keys made with openssl;
+HKDF-SHA256, AES-256-GCM) to a public key. The process that only seals holds a
+`kekhpke.Sealer` of the public key and opens nothing, not even what it
+sealed (`ErrSealOnly`); the process that opens holds a `kekhpke.KEK` of
+the private keys, which also seals and rotates as `kekstatic` does.
+
+```go
+priv, err := hpke.MLKEM768X25519().GenerateKey() // or kekhpke.ParsePrivateKeyPEM of an openssl X25519 key
+sealer, err := kekhpke.NewSealer("k1", priv.PublicKey()) // the process that seals
+opener, err := kekhpke.NewKEK("k1", priv)                // the process that opens
+kek := envelope.WithOlder(opener, oldStaticKEK)  // and opens what a symmetric key sealed
+```
 
 ### Byte Encryption
 
@@ -155,7 +178,8 @@ sealed are kept.
 ## Envelope Encryption
 
 `crypto/envelope` seals each value under its own DEK, wrapped by a KEK.
-A service that holds its keys itself uses `crypto/envelope/kekstatic`;
+A service that holds its keys itself uses `crypto/envelope/kekstatic`, or
+`crypto/envelope/kekhpke` when the process that seals must not open;
 cloud KMS KEKs live in split modules so services only pull the SDK they
 use: `crypto/envelope/awskms`, `crypto/envelope/azurekeyvault`,
 `crypto/envelope/gcpkms`, and `crypto/envelope/vaulttransit`.
