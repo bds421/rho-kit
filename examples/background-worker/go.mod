@@ -1,6 +1,6 @@
 module github.com/bds421/rho-kit/examples/background-worker/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/infra/v2 v2.92.0

@@ -1,6 +1,6 @@
 module github.com/bds421/rho-kit/data/lock/pgadvisory/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

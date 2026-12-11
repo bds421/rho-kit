@@ -2,7 +2,7 @@
 // from infra/v2 so production infra consumers do not pull testcontainers.
 module github.com/bds421/rho-kit/infra/sqldb/dbtest/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/infra/v2 v2.92.0

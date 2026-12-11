@@ -12,7 +12,7 @@
 // storage/storagetest. See AGENTS.md "Module shape" for the full split.
 module github.com/bds421/rho-kit/infra/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/core/v2 v2.92.0

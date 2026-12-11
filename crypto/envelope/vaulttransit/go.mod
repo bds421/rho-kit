@@ -7,7 +7,7 @@
 // not pull Vault deps.
 module github.com/bds421/rho-kit/crypto/envelope/vaulttransit/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/core/v2 v2.92.0
@@ -41,8 +41,8 @@ require (
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/ryanuber/go-glob v1.0.0 // indirect
 	github.com/tink-crypto/tink-go/v2 v2.9.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect

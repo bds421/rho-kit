@@ -8,7 +8,7 @@
 // so consumers using GCP KMS or Vault Transit don't pull AWS deps.
 module github.com/bds421/rho-kit/crypto/envelope/awskms/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.48.0

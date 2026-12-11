@@ -4,7 +4,7 @@
 // of importing each underlying testing module individually.
 module github.com/bds421/rho-kit/testing/kittest/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/infra/redis/redistest/v2 v2.92.0

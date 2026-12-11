@@ -1,6 +1,6 @@
 module github.com/bds421/rho-kit/app/grpc/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/app/v2 v2.92.0
@@ -9,7 +9,7 @@ require (
 	github.com/bds421/rho-kit/observability/v2 v2.92.0
 	github.com/bds421/rho-kit/runtime/v2 v2.92.0
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	google.golang.org/grpc v1.85.0
 )
 

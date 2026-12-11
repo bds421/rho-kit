@@ -28,7 +28,7 @@ Postgres + Redis + RabbitMQ + JWT:
 ```text
 module github.com/acme/my-service
 
-go 1.27.4
+go 1.27.5
 
 require (
     github.com/bds421/rho-kit/app/v2 v2.0.0

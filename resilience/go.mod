@@ -4,7 +4,7 @@
 // See AGENTS.md "Module shape" for the consolidation map.
 module github.com/bds421/rho-kit/resilience/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect

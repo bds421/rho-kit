@@ -4,7 +4,7 @@
 // pgx.
 module github.com/bds421/rho-kit/data/cron/pgstore/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/core/v2 v2.92.0

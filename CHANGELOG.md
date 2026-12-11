@@ -2,6 +2,12 @@
 
 ## v2.93.0 — 2026-12-11
 
+### all modules
+
+- **fix: Go 1.27.5 and golang.org/x/net v0.64.0.** They close GO-2026-7038,
+  7049, 7051 and 7052 in net/http, its HTTP/2 and encoding/json; every
+  module now needs Go 1.27.5.
+
 ### security/netutil
 
 - **feat: a slow answer can pause its receiver.** `EgressBreaker.Slow`,

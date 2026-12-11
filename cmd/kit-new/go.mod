@@ -1,6 +1,6 @@
 module github.com/bds421/rho-kit/cmd/kit-new/v2
 
-go 1.27.4
+go 1.27.5
 
 require github.com/stretchr/testify v1.12.1
 

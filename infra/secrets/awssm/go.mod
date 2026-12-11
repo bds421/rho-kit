@@ -3,7 +3,7 @@
 // the aws-sdk-go-v2 dep closure only lands in services that import it.
 module github.com/bds421/rho-kit/infra/secrets/awssm/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.51.0

@@ -1,3 +1,3 @@
 module github.com/bds421/rho-kit/tools/check-doc-rot
 
-go 1.27.4
+go 1.27.5

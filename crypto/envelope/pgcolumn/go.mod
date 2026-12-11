@@ -4,7 +4,7 @@
 // crypto.
 module github.com/bds421/rho-kit/crypto/envelope/pgcolumn/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/crypto/v2 v2.92.0

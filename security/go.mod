@@ -6,7 +6,7 @@
 // across them. See AGENTS.md "Module shape".
 module github.com/bds421/rho-kit/security/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/authz/v2 v2.92.0
