@@ -13,7 +13,7 @@ go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/core/v2 v2.94.0
-	github.com/open-feature/go-sdk v1.20.0
+	github.com/open-feature/go-sdk v1.20.1
 	github.com/stretchr/testify v1.12.1
 )
 
