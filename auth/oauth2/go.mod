@@ -17,9 +17,9 @@ module github.com/bds421/rho-kit/auth/oauth2/v2
 go 1.27.5
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.92.0
-	github.com/bds421/rho-kit/observability/v2 v2.92.0
-	github.com/bds421/rho-kit/resilience/v2 v2.92.0
+	github.com/bds421/rho-kit/core/v2 v2.93.0
+	github.com/bds421/rho-kit/observability/v2 v2.93.0
+	github.com/bds421/rho-kit/resilience/v2 v2.93.0
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/prometheus/client_golang v1.25.0
