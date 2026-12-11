@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### data/queue/riverqueue
+
+- **feat: a service can hold back the work of one part of it.**
+  `periodic.Options.Middleware` runs River middleware around every job
+  the registry's clients work, the tasks' runs included.
+  `Registry.Queues` and `Registry.Tasks` name what was registered so far,
+  so a service that lets several parts register on one registry knows
+  which queues and tasks are a part's, and `periodic.TaskOf` names the
+  task a run belongs to. Without middleware nothing changes.
+
 ## v2.93.0 — 2026-12-11
 
 ### all modules

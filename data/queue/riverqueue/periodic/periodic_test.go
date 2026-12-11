@@ -181,3 +181,37 @@ func TestAQueueClientWorksItsQueuesOnlyAndNeverLeads(t *testing.T) {
 		t.Errorf("River refused the queue client: %v", err)
 	}
 }
+
+// holdBack is a worker middleware that names itself.
+type holdBack struct{ river.MiddlewareDefaults }
+
+func (holdBack) Work(ctx context.Context, _ *rivertype.JobRow, doInner func(context.Context) error) error {
+	return doInner(ctx)
+}
+
+// A service sees which queues and tasks a part registered, runs its
+// middleware around every client's jobs and tells a task's run by its name.
+func TestAServiceHoldsBackAPartsWorkByItsNames(t *testing.T) {
+	r := New(Options{Schema: "river", MaxAttempts: 1, Middleware: []rivertype.Middleware{&holdBack{}}})
+	r.Queue("imports", 1)
+	r.Every("sweep", time.Hour, func(context.Context) error { return nil })
+	r.Task("reindex", func(context.Context) error { return nil })
+	if q, tasks := r.Queues(), r.Tasks(); !slices.Equal(q, []string{"imports"}) || !slices.Equal(tasks, []string{"reindex", "sweep"}) {
+		t.Errorf("queues %v, tasks %v", q, tasks)
+	}
+	queue, err := r.queueConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*river.Config{"worker": r.workConfig(nil), "insert-only": r.config(nil), "queue": queue} {
+		if len(c.Middleware) != 1 {
+			t.Errorf("the %s client runs no middleware", name)
+		}
+	}
+	if name, ok := TaskOf(&rivertype.JobRow{Kind: "rho.periodic", EncodedArgs: []byte(`{"name":"sweep"}`)}); !ok || name != "sweep" {
+		t.Errorf("a tick's task: %q %v", name, ok)
+	}
+	if _, ok := TaskOf(&rivertype.JobRow{Kind: "imports.run", EncodedArgs: []byte(`{"name":"sweep"}`)}); ok {
+		t.Error("a job of the part's own is a task's run")
+	}
+}

@@ -2,10 +2,12 @@ package periodic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,6 +47,12 @@ type Options struct {
 	// OrgContext scopes a per-organization run to its organization; nil
 	// runs it unscoped.
 	OrgContext func(ctx context.Context, orgID string) (context.Context, error)
+	// Middleware runs around every job the registry's clients work: the
+	// service's own workers' and the tasks' runs (River's Config.Middleware).
+	// A service that lets several parts register on one registry holds back
+	// a part's work there, by the job's queue or task ([TaskOf]) and the
+	// names the part registered ([Registry.Queues], [Registry.Tasks]).
+	Middleware []rivertype.Middleware
 }
 
 // Registry holds a service's tasks and the River configuration that runs
@@ -165,6 +173,7 @@ func (r *Registry) config(logger *slog.Logger) *river.Config {
 		MaxAttempts:       r.opts.MaxAttempts,
 		Logger:            logger,
 		ReindexerSchedule: river.NeverSchedule(),
+		Middleware:        r.opts.Middleware,
 	}
 }
 
@@ -233,4 +242,28 @@ var waiting = []rivertype.JobState{
 // time; a finished one blocks no later job.
 func UniqueWhileWaiting() river.UniqueOpts {
 	return river.UniqueOpts{ByArgs: true, ByState: waiting}
+}
+
+// Queues are the names of the queues added with [Registry.Queue], sorted;
+// River's default queue, where the tasks' runs wait, is not one of them.
+func (r *Registry) Queues() []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(r.queues)), func(q string) bool { return q == river.QueueDefault })
+}
+
+// Tasks are the names of the tasks registered with [Registry.Every],
+// [Registry.Add] and [Registry.Task], sorted.
+func (r *Registry) Tasks() []string { return slices.Sorted(maps.Keys(r.tasks)) }
+
+// TaskOf is the name of the task a job runs, a tick's or one asked for
+// with [RunTask]; false for any other job, and for a run whose arguments
+// do not decode.
+func TaskOf(job *rivertype.JobRow) (string, bool) {
+	if job == nil || job.Kind != (periodicArgs{}).Kind() {
+		return "", false
+	}
+	var args periodicArgs
+	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil || args.Name == "" {
+		return "", false
+	}
+	return args.Name, true
 }
