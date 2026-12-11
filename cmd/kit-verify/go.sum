@@ -1,7 +1,7 @@
-github.com/bds421/rho-kit/core/v2 v2.92.0 h1:HM8O9+RtFo33N2cfQsOgMWw8l8sYuCm9jphg4RXuJvI=
-github.com/bds421/rho-kit/core/v2 v2.92.0/go.mod h1:2wEOH152FlGEdBy0+Tud0OtNcwUVX/GUpMVlzd2BX6k=
-github.com/bds421/rho-kit/security/v2 v2.92.0 h1:pZt1lyOCGcyFybVs15akhkSamvRBDRycs2abEqlx57U=
-github.com/bds421/rho-kit/security/v2 v2.92.0/go.mod h1:KUMIsFV8IC70rtUuaI8wT7y4fyFD/gFOEzkbKfub/tw=
+github.com/bds421/rho-kit/core/v2 v2.93.0 h1:Ndu2G4fBeOl97WFAxDk4DQ9+p2+e8EZz7vwO3nisYcY=
+github.com/bds421/rho-kit/core/v2 v2.93.0/go.mod h1:+CDxkZBKINeGZLAgd7OregMsV3wfaTJNobM02JcYSes=
+github.com/bds421/rho-kit/security/v2 v2.93.0 h1:0kAdk6VOknMI0sidcnk3Mxsnx3Nkx9Nm/U0m0x7Jv+I=
+github.com/bds421/rho-kit/security/v2 v2.93.0/go.mod h1:rZt0e7K/Ka16SqyW/azws3SpT9L752mWIh74GNFvFE8=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
