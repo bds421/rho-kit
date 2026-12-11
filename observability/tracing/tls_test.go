@@ -156,9 +156,9 @@ func (c *mtlsCollector) clients() []string {
 	return append([]string(nil), c.names...)
 }
 
-func exportOne(t *testing.T, p *Provider) error {
+func exportOne(t *testing.T, p *Provider, within time.Duration) error {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	_, span := p.Tracer("test").Start(ctx, "op")
 	span.End()
@@ -195,12 +195,15 @@ func TestInit_ExportsOverMutualTLSWithReloadingClientCertificate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Stop(context.Background()) })
 
-	if err := exportOne(t, p); err != nil {
+	if err := exportOne(t, p, 5*time.Second); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	current.Store(ca.issue(t, "workload-b", x509.ExtKeyUsageClientAuth))
 	collector.serve(t)
-	if err := exportOne(t, p); err != nil {
+	// An export that races the reconnect to the restarted collector fails
+	// once, and the OTLP exporter retries only after its fixed 5s backoff:
+	// the deadline leaves room for that one retry.
+	if err := exportOne(t, p, 30*time.Second); err != nil {
 		t.Fatalf("export after renewal: %v", err)
 	}
 
