@@ -12,8 +12,8 @@ module github.com/bds421/rho-kit/authz/openfga/v2
 go 1.27.5
 
 require (
-	github.com/bds421/rho-kit/authz/v2 v2.92.0
-	github.com/bds421/rho-kit/core/v2 v2.92.0
+	github.com/bds421/rho-kit/authz/v2 v2.93.0
+	github.com/bds421/rho-kit/core/v2 v2.93.0
 	github.com/openfga/go-sdk v0.8.4
 )
 

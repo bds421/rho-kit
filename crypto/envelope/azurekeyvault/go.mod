@@ -12,8 +12,8 @@ go 1.27.5
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
 	github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys v1.5.0
-	github.com/bds421/rho-kit/core/v2 v2.92.0
-	github.com/bds421/rho-kit/crypto/v2 v2.92.0
+	github.com/bds421/rho-kit/core/v2 v2.93.0
+	github.com/bds421/rho-kit/crypto/v2 v2.93.0
 	github.com/prometheus/client_golang v1.25.0
 )
 
