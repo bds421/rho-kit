@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.94.0 — 2026-12-11
 
 ### data/queue/riverqueue
 
