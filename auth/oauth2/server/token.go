@@ -212,6 +212,11 @@ func (s *Server) rotate(ctx context.Context, f Family, family, refresh string, i
 			return Tokens{}, invalid
 		case err != nil:
 			return Tokens{}, err
+		// The token was current when this request read the family: a
+		// rotation it lost is no copy, even when the winner's client has
+		// already rotated again.
+		case !equalHash(refresh, f.PreviousHash):
+			return Tokens{}, invalid
 		}
 		return s.again(ctx, f, refresh, invalid)
 	case err != nil:
@@ -371,14 +376,29 @@ func (s *Server) Revoke(ctx context.Context, token, clientID, secret string) err
 
 // AccessToken is the grant an access token stands for, if the token is
 // live; the application then checks the grant itself (revoked, expired)
-// and its scopes. [ErrNotFound] for an unknown or expired token.
+// and its scopes. [ErrNotFound] for an unknown or expired token, and for
+// one that is no access token: a refresh token by its prefix or form, or a
+// stored token that lives longer than [Config.AccessTokenLifetime] (a
+// refresh token of v2.95.0 a store still holds lives as long as its
+// grant). Lowering the lifetime therefore refuses access tokens issued
+// before at once; their clients refresh.
 func (s *Server) AccessToken(ctx context.Context, token string) (Token, error) {
+	if _, ok := refreshFamily(s.cfg.RefreshPrefix, token); ok || s.refreshPrefixed(token) {
+		return Token{}, ErrNotFound
+	}
 	t, err := s.store.Token(ctx, Hash(token))
 	if err != nil {
 		return Token{}, err
 	}
-	if expired(t.ExpiresAt, s.now()) {
+	if expired(t.ExpiresAt, s.now()) || t.ExpiresAt.Sub(t.CreatedAt) > s.cfg.AccessTokenLifetime {
 		return Token{}, ErrNotFound
 	}
 	return t, nil
+}
+
+// refreshPrefixed reports whether token carries the refresh prefix and
+// not the access prefix, where the two differ.
+func (s *Server) refreshPrefixed(token string) bool {
+	r, a := s.cfg.RefreshPrefix, s.cfg.AccessPrefix
+	return r != a && r != "" && strings.HasPrefix(token, r) && (a == "" || !strings.HasPrefix(token, a))
 }

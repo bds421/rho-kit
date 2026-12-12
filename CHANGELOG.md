@@ -5,7 +5,10 @@
 Breaking for own `server.Store` implementations of `auth/oauth2/server`
 (refresh families below), and for refresh tokens issued by v2.95.0: they
 are refused (`invalid_grant`, nothing ends) and their client signs in
-again.
+again. `Store.Token` returns access tokens only: a store that still holds
+v2.95.0 refresh tokens in its token table filters or deletes them
+(`AccessToken` also refuses a token with the refresh prefix or one that
+lives longer than `AccessTokenLifetime`).
 
 ### auth/oauth2/server
 
@@ -17,8 +20,12 @@ again.
   secret, and the previous one with its use and sealed answer only for
   `RefreshGrace`. The previous token within the grace gets its answer
   again; any other token of the family ends the grant however old it is
-  (RFC 9700 section 4.14.2); an unknown family ends nothing, so knowing a
-  grant's id ends no grant. Before, every rotated token stayed as its own
+  (RFC 9700 section 4.14.2). Only the token rotated last counts as a
+  retry: after a burst s1 to s2 to s3, a late s1 ends the grant. A refresh
+  that loses a rotation race to two rotations is refused without ending
+  the grant. An unknown family ends nothing, so knowing a grant's id ends
+  no grant. No part of a refresh token may be logged: the family is its
+  first 22 characters after the prefix. Before, every rotated token stayed as its own
   row until the grant ended, and deleting them earlier lost the
   detection. `Store` changes: `Redeem` takes the first `Family` instead of
   a refresh `Token`; `Family`, `RotateFamily` (a compare-and-set on the

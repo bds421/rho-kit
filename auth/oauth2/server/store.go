@@ -100,7 +100,8 @@ type Token struct {
 // token of a known family whose secret is neither the current one nor the
 // previous one within the retry grace is a copy, at any age, and ends
 // the grant; an unknown family ends nothing, so knowing a grant's or a
-// client's id ends no one's grant.
+// client's id ends no one's grant. No part of a refresh token may be
+// logged: the family is its first 22 characters after the prefix.
 type Family struct {
 	// Hash is the [Hash] of the family part; the family itself is only
 	// in the tokens.
@@ -142,7 +143,9 @@ type Store interface {
 	// gone (its grant ended).
 	Redeem(ctx context.Context, hash []byte, at time.Time, access Token, family Family) error
 
-	// Token is the access token of hash; [ErrNotFound] if unknown.
+	// Token is the access token of hash; [ErrNotFound] if unknown. It
+	// returns access tokens only: a store that still holds refresh tokens
+	// of v2.95.0 filters or deletes them.
 	Token(ctx context.Context, hash []byte) (Token, error)
 
 	// Family is the refresh family of hash; [ErrNotFound] if unknown.

@@ -83,7 +83,8 @@ never decides what a grant may do. Standard library only.
   nothing, so knowing a grant's or client's id ends no grant. Rotation is
   a compare-and-set on the current secret: of two refreshes at once one
   rotates and the other gets its answer again. Revoking with any refresh
-  token of the family ends the grant
+  token of the family ends the grant. No part of a refresh token may be
+  logged: the family is its first 22 characters after the prefix
 - Errors go back to a redirect URI only once it is the client's own
 
 ## Out of scope

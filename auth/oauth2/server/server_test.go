@@ -592,3 +592,78 @@ func TestRevokingWithAnyRefreshTokenOfTheGrantEndsIt(t *testing.T) {
 		t.Fatal("the family outlived its grant")
 	}
 }
+
+// A store that still holds refresh tokens of v2.95.0 beside access tokens
+// in one table: none of them is an access token, whatever prefix it has.
+func TestARefreshTokenOfTheOldFormIsNoAccessToken(t *testing.T) {
+	w := newWorld(t)
+	tokens := w.grant(t, "g1")
+	code := server.Hash("old code")
+	if err := w.store.SaveCode(t.Context(), server.Code{Hash: code, GrantID: "g1", ClientID: "app", ExpiresAt: w.now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	old := []string{"t_ort_v295refreshtoken", "t_oat_v295tokenlivingaslongasitsgrant"}
+	for _, token := range old {
+		err := w.store.Redeem(t.Context(), code, w.now, server.Token{
+			Hash: server.Hash(token), GrantID: "g1", ClientID: "app", CreatedAt: w.now, ExpiresAt: w.now.Add(90 * 24 * time.Hour),
+		}, server.Family{Hash: server.Hash(token)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.store.SaveCode(t.Context(), server.Code{Hash: code, GrantID: "g1", ClientID: "app", ExpiresAt: w.now.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range append(old, tokens.RefreshToken) {
+		_, err := w.s.AccessToken(t.Context(), token)
+		if !errors.Is(err, server.ErrNotFound) {
+			t.Errorf("%s as an access token: %v, want ErrNotFound", token, err)
+		}
+	}
+	got, err := w.s.AccessToken(t.Context(), tokens.AccessToken)
+	if err != nil || got.GrantID != "g1" {
+		t.Fatalf("the access token: %+v, %v", got, err)
+	}
+}
+
+// stepping runs before once ahead of the next rotation, so a test can let
+// other refreshes win the compare-and-set.
+type stepping struct {
+	*server.MemoryStore
+	before func()
+}
+
+func (s *stepping) RotateFamily(ctx context.Context, hash, current []byte, at time.Time, next, successor []byte, access server.Token) error {
+	if f := s.before; f != nil {
+		s.before = nil
+		f()
+	}
+	return s.MemoryStore.RotateFamily(ctx, hash, current, at, next, successor, access)
+}
+
+func TestARefreshThatLostARaceToTwoRotationsEndsNothing(t *testing.T) {
+	step := &stepping{}
+	w := newWorldWith(t, func(m *server.MemoryStore) server.Store {
+		step.MemoryStore = m
+		return step
+	})
+	first := w.grant(t, "g1")
+	var latest server.Tokens
+	step.before = func() {
+		second, err := w.refresh(t, first.RefreshToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest, err = w.refresh(t, second.RefreshToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := w.refresh(t, first.RefreshToken)
+	if !invalidGrant(err) || w.grants.endedBy("g1") != "" {
+		t.Fatalf("the loser of the race: %v, ended by %q", err, w.grants.endedBy("g1"))
+	}
+	if _, err := w.refresh(t, latest.RefreshToken); err != nil {
+		t.Fatalf("the winner's token after the race: %v", err)
+	}
+}
