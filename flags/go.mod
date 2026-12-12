@@ -12,7 +12,7 @@ module github.com/bds421/rho-kit/flags/v2
 go 1.27.5
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.95.0
+	github.com/bds421/rho-kit/core/v2 v2.96.0
 	github.com/open-feature/go-sdk v1.20.0
 	github.com/stretchr/testify v1.12.1
 )
