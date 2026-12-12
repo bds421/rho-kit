@@ -34,7 +34,9 @@ never decides what a grant may do. Standard library only.
   document read before stays for `MetadataStale`, one that answers 4xx or
   no longer validates ends the client. `WithClientGate(fn)` refuses a client
   now (`ErrClosed`) without ending its grants. `WithEvents(fn)` for
-  metrics (`registered`, `code_reuse`, `refresh_reuse`, `refresh_retry`).
+  metrics (`registered`, `code_reuse`, `refresh_reuse`, `refresh_retry`,
+  `refresh_race_lost`: a refresh refused without ending its grant
+  because it lost the rotation to one already continued).
   `WithClock`, `WithRandom`
 - Consent page: `Authorize(ctx, query)` checks the request and returns an
   `AuthorizationRequest` (client, redirect URI, scopes, state, PKCE

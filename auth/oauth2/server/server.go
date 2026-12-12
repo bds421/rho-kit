@@ -144,7 +144,11 @@ func WithClientGate(allow func(ctx context.Context, c Client) error) Option {
 // Event is something worth a metric: a registration, a reuse. Kinds may
 // be added in a minor release.
 type Event struct {
-	Kind     string // "registered", "code_reuse", "refresh_reuse", "refresh_retry"
+	// "registered", "code_reuse", "refresh_reuse", "refresh_retry", and
+	// "refresh_race_lost": a refresh whose token was current lost the
+	// rotation to one the winner's client already continued; it is refused
+	// without ending the grant, so watch it like a reuse.
+	Kind     string
 	ClientID string
 }
 

@@ -643,10 +643,15 @@ func (s *stepping) RotateFamily(ctx context.Context, hash, current []byte, at ti
 
 func TestARefreshThatLostARaceToTwoRotationsEndsNothing(t *testing.T) {
 	step := &stepping{}
+	var lost []string
 	w := newWorldWith(t, func(m *server.MemoryStore) server.Store {
 		step.MemoryStore = m
 		return step
-	})
+	}, server.WithEvents(func(e server.Event) {
+		if e.Kind == "refresh_race_lost" {
+			lost = append(lost, e.ClientID)
+		}
+	}))
 	first := w.grant(t, "g1")
 	var latest server.Tokens
 	step.before = func() {
@@ -662,6 +667,9 @@ func TestARefreshThatLostARaceToTwoRotationsEndsNothing(t *testing.T) {
 	_, err := w.refresh(t, first.RefreshToken)
 	if !invalidGrant(err) || w.grants.endedBy("g1") != "" {
 		t.Fatalf("the loser of the race: %v, ended by %q", err, w.grants.endedBy("g1"))
+	}
+	if !slices.Equal(lost, []string{"app"}) {
+		t.Errorf("race-lost events %v, want one of app", lost)
 	}
 	if _, err := w.refresh(t, latest.RefreshToken); err != nil {
 		t.Fatalf("the winner's token after the race: %v", err)

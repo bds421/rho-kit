@@ -216,6 +216,7 @@ func (s *Server) rotate(ctx context.Context, f Family, family, refresh string, i
 		// rotation it lost is no copy, even when the winner's client has
 		// already rotated again.
 		case !equalHash(refresh, f.PreviousHash):
+			s.onEvent(Event{Kind: "refresh_race_lost", ClientID: f.ClientID})
 			return Tokens{}, invalid
 		}
 		return s.again(ctx, f, refresh, invalid)
