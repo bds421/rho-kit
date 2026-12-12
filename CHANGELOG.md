@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.96.0 (unreleased)
+## v2.96.0 — 2026-12-12
 
 Breaking for own `server.Store` implementations of `auth/oauth2/server`
 (refresh families below), and for refresh tokens issued by v2.95.0: they
