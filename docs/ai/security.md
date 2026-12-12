@@ -5,7 +5,7 @@ Packages: `crypto/encrypt`, `crypto/envelope`, `crypto/envelope/awskms`,
 `crypto/envelope/pgcolumn`, `crypto/envelope/vaulttransit`, `crypto/signing`,
 `security/jwtutil`, `security/jwtutil/revocation`, `security/apikey`,
 `data/apikey/postgres`, `httpx/middleware/apikey`, `app/apikey`,
-`auth/oauth2`, `auth/oauth2/redis`, `auth/saml`, `security/identity`, `crypto/masking`,
+`auth/oauth2`, `auth/oauth2/redis`, `auth/oauth2/server`, `auth/saml`, `security/identity`, `crypto/masking`,
 `security/netutil`, `security/mtlsidentity`, `security/asvs`
 
 Snippet status: Go and JavaScript blocks in this recipe are illustrative
@@ -26,6 +26,7 @@ Buildable golden-path evidence lives in `cmd/kit-new` scaffold tests and
 | Browser OIDC login across replicas | `auth/oauth2` + `auth/oauth2/redis` |
 | SAML 2.0 sign-in as the service provider | `auth/saml` + `auth/saml/cache` |
 | Act as the OAuth client of a third party (MCP server, meeting tool) and keep its tokens fresh | `auth/oauth2.Connector` (`Start`, `Finish`, `Fresh`) |
+| Be the OAuth 2.1 authorization server of an MCP server (or one other resource): metadata, client registration, code and token exchange, rotation, revocation | `auth/oauth2/server` |
 | Project a verified identity for HTTP/gRPC/audit | `security/identity` |
 | Revoke JWTs after logout | `security/jwtutil/revocation` |
 | Issue/verify opaque API keys for external/customer access | `security/apikey` + `httpx/middleware/apikey` + `app/apikey` |
@@ -613,6 +614,49 @@ if err != nil { return err }
 token, err := tokens.Token(ctx) // refresh observes ctx deadline/cancellation
 req.Header.Set("Authorization", token.Type()+" "+token.AccessToken)
 ```
+
+## OAuth 2.1 Authorization Server (MCP)
+
+`auth/oauth2/server` lets an MCP client (or any OAuth client of one
+resource) sign in with the MCP authorization specification instead of a
+pasted API key. The service is its own authorization server: it signs
+people in, shows a consent page and keeps grants; the package does the
+protocol.
+
+```go
+srv, err := server.New(server.Config{
+    Issuer:                "https://example.com",
+    Resource:              "https://example.com/mcp",
+    AuthorizationEndpoint: "https://example.com/connect", // the consent page
+    TokenEndpoint:         "https://example.com/oauth/token",
+    RevocationEndpoint:    "https://example.com/oauth/revoke",
+    RegistrationEndpoint:  "https://example.com/oauth/register",
+    Scopes:                []string{"items:read", "items:write"},
+    AccessPrefix: "ex_oat_", RefreshPrefix: "ex_ort_", CodePrefix: "ex_oac_",
+}, store, grants, server.WithMetadataDocuments(guardedClient))
+
+mux.Handle("POST /oauth/token", srv.TokenHandler())
+mux.Handle("POST /oauth/revoke", srv.RevocationHandler())
+mux.Handle("POST /oauth/register", limiter(srv.RegistrationHandler()))
+mux.Handle("GET "+server.ServerMetadataPath, srv.ServerMetadataHandler())
+mux.Handle("GET "+server.ResourceMetadataPath+"/mcp", srv.ResourceMetadataHandler())
+```
+
+The consent page calls `srv.Authorize(ctx, r.URL.Query())`, keeps the
+request on the server, shows `req.ProvenHost()` and warns when `!req.Client.Confirmed()`,
+creates the grant on yes and redirects to `srv.Approve(ctx, req,
+grantID, ref)` (or `srv.Deny(req)`). The resource answers a call
+without a token with 401 and `WWW-Authenticate: srv.Challenge()`, looks
+up a token with `srv.AccessToken`, then checks the grant and its scopes
+itself; a call that needs more scopes gets 403 with
+`srv.InsufficientScope(needed)`.
+
+`Grants.End` is where the application revokes: it is called for a code
+or refresh token used twice and for RFC 7009 revocation, so audit and
+queued work follow the application's own rules. A refresh retry within
+`RefreshGrace` gets the same answer instead of ending the grant. Run
+`srv.Sweep(ctx)` from a cron job: it deletes what is over and dynamic
+clients no grant names.
 
 ## API Keys (Opaque, External-Facing)
 

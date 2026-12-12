@@ -240,6 +240,7 @@ go get github.com/bds421/rho-kit/httpx/v2
 - `authz`, `authz/openfga`, `httpx/authz` – authorization interfaces, OpenFGA adapter, and HTTP bridge.
 - `security/jwtutil`, `security/identity`, `security/netutil`, `security/csrf`, `security/asvs` – JWT verification and canonical principals, mTLS/SSRF-safe networking, CSRF helpers, and ASVS scanning metadata.
 - `auth/oauth2`, `auth/oauth2/redis` – provider-neutral browser OIDC and durable Redis session/state stores.
+- `auth/oauth2/server` – the protocol half of an OAuth 2.1 authorization server for one resource (MCP).
 - `auth/saml` – SAML 2.0 service provider (signed AuthnRequest, one signed assertion, XSW and replay refused) for applications with their own sessions; `auth/saml/cache` stores its requests and replays on `data/cache`.
 - `app/oidc` – Builder composition for OIDC login/callback/logout routes and session-to-principal projection.
 - `crypto/encrypt`, `crypto/envelope`, `crypto/paseto`, `crypto/passhash`, `crypto/signing` – encryption, token, password, and request-signing primitives.

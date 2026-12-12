@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.95.0 — 2026-12-12
+
+### auth/oauth2/server (new module)
+
+- **feat: an MCP server can be its own OAuth 2.1 authorization server.**
+  The new module does the protocol half of the MCP authorization
+  specification for one resource: the two metadata documents, Client ID
+  Metadata Documents through the caller's guarded client, Dynamic Client
+  Registration, the code flow with PKCE S256 and `iss` (RFC 9207), opaque
+  tokens stored as hashes, refresh rotation, and revocation (RFC 7009).
+  A code used twice by its client, or a refresh token used again after a
+  one-minute retry grace, ends the grant; a retry within the grace gets
+  the same answer. The application answers the `Grants` port and keeps
+  its users, consent page, scopes and audit; `Sweep` deletes what is over
+  and dynamic clients no grant names.
+
 ## v2.94.0 — 2026-12-11
 
 ### data/queue/riverqueue

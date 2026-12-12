@@ -29,6 +29,7 @@ use (
 	./app/tracing
 	./auth/oauth2
 	./auth/oauth2/redis
+	./auth/oauth2/server
 	./auth/saml
 	./authz
 	./authz/openfga
