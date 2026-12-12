@@ -51,6 +51,8 @@ func TestAConsentPageCanTellWhichAppItIs(t *testing.T) {
 	}{
 		{server.Client{ID: "https://tool.example.org/client.json", Source: server.SourceMetadata, RedirectURIs: []string{"https://tool.example.org/cb"}}, "tool.example.org", true},
 		{server.Client{ID: "https://tool.example.org/client.json", Source: server.SourceMetadata, RedirectURIs: []string{"http://127.0.0.1/cb"}}, "tool.example.org", false},
+		{server.Client{ID: "https://tool.example.org/client.json", Source: server.SourceMetadata, RedirectURIs: []string{"https://evil.example.com/cb"}}, "tool.example.org", false},
+		{server.Client{ID: "https://tool.example.org/client.json", Source: server.SourceMetadata, RedirectURIs: []string{"https://app.tool.example.org/cb"}}, "tool.example.org", true},
 		{server.Client{ID: "x", Source: server.SourceDynamic, RedirectURIs: []string{"https://tool.example.org/cb"}}, "tool.example.org", false},
 		{server.Client{ID: "x", Source: server.SourceDynamic, RedirectURIs: []string{"org.example.tool:/cb"}}, "org.example.tool", false},
 		{server.Client{ID: "x", Source: server.SourceRegistered, RedirectURIs: []string{"http://localhost/cb"}}, "localhost", true},

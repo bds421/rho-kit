@@ -173,8 +173,10 @@ func (s *Server) failing(id string) (unreachable, failing bool) {
 				delete(s.failures, k)
 			}
 		}
-		if len(s.failures) >= maxFailed { // a flood: a known copy may stand in, as when unreachable
-			return true, true
+		// A flood: no fetch, and no copy stands in (a refused document
+		// must not outlive its refusal because of someone else's ids).
+		if len(s.failures) >= maxFailed {
+			return false, true
 		}
 	}
 	return false, false

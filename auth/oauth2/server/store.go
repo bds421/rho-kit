@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -45,22 +46,26 @@ func (c Client) ProvenHost() string {
 }
 
 // Confirmed reports whether the server can tell which app this is: a
-// client registered in advance, or one whose redirect URIs are all https.
-// Anyone can register dynamically, and any program on a device can claim
-// a loopback port or a private-use scheme.
+// client registered in advance, or a metadata client whose redirect URIs
+// are all https on its document's host or a subdomain of it. Anyone can
+// register dynamically, any program on a device can claim a loopback port
+// or a private-use scheme, and a document naming another host vouches
+// for a host the consent page does not show.
 func (c Client) Confirmed() bool {
-	if c.Source == SourceRegistered {
+	switch c.Source {
+	case SourceRegistered:
 		return true
-	}
-	if c.Source == SourceDynamic {
-		return false
-	}
-	for _, r := range c.RedirectURIs {
-		if ClassifyRedirect(r) != RedirectHTTPS {
-			return false
+	case SourceMetadata:
+		home := redirectHost(c.ID)
+		for _, r := range c.RedirectURIs {
+			host := redirectHost(r)
+			if ClassifyRedirect(r) != RedirectHTTPS || (host != home && !strings.HasSuffix(host, "."+home)) {
+				return false
+			}
 		}
+		return len(c.RedirectURIs) > 0
 	}
-	return true
+	return false
 }
 
 // Code is an authorization code as stored.

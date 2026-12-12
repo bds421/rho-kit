@@ -50,7 +50,8 @@ never decides what a grant may do. Standard library only.
   without and with a bad token and of a step-up 403
 - Clients: `AuthorizationRequest.ProvenHost()` (a metadata document's
   host, else the host of the redirect URI the request uses) and `Client.Confirmed()` (false for dynamic registrations,
-  loopback and private-use redirects) are what a consent page shows
+  loopback and private-use redirects, and metadata documents whose
+  redirects leave their own host) are what a consent page shows
   (`Client.ProvenHost()` is for listings)
   instead of a name anyone can claim. `ClassifyRedirect`, `MatchRedirect`,
   `MetadataURL`, `NewClientSecret` for clients registered in advance
