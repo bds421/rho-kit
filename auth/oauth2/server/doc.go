@@ -5,8 +5,9 @@
 // (RFC 9728), the authorization code grant with PKCE S256 only and the
 // issuer in every authorization response (RFC 9207), resource indicators
 // (RFC 8707), Client ID Metadata Documents, Dynamic Client Registration
-// (RFC 7591), refresh-token rotation with reuse detection, and
-// revocation (RFC 7009).
+// (RFC 7591), refresh-token rotation with reuse detection at any age in
+// one record per grant (refresh-token families, RFC 9700 section
+// 4.14.2), and revocation (RFC 7009).
 //
 // The application keeps what is its own: users, the consent page,
 // grants and the scopes they carry, and the audit log. It answers the

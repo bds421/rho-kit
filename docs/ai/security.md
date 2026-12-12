@@ -653,10 +653,15 @@ itself; a call that needs more scopes gets 403 with
 
 `Grants.End` is where the application revokes: it is called for a code
 or refresh token used twice and for RFC 7009 revocation, so audit and
-queued work follow the application's own rules. A refresh retry within
-`RefreshGrace` gets the same answer instead of ending the grant. Run
-`srv.Sweep(ctx)` from a cron job: it deletes what is over and dynamic
-clients no grant names.
+queued work follow the application's own rules. A refresh token is
+`<prefix><family>.<secret>`; the store keeps one `Family` per grant, so
+storage stays bounded however often a grant refreshes, and a copy of any
+earlier token of the family ends the grant at any age (RFC 9700 section
+4.14.2). A retry of the previous token within `RefreshGrace` gets the
+same answer instead of ending the grant; an unknown family ends nothing.
+Run `srv.Sweep(ctx)` from a cron job: it deletes what is over, the
+previous tokens and sealed answers past the grace, and dynamic clients no
+grant names.
 
 ## API Keys (Opaque, External-Facing)
 

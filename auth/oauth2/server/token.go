@@ -84,11 +84,11 @@ func (s *Server) exchangeCode(ctx context.Context, r TokenRequest) (Tokens, erro
 	if err != nil {
 		return Tokens{}, err
 	}
-	out, access, refresh, err := s.mint(g, c.ID)
+	out, access, f, err := s.first(g, c.ID)
 	if err != nil {
 		return Tokens{}, err
 	}
-	switch err := s.store.Redeem(ctx, hash, s.now(), access, refresh); {
+	switch err := s.store.Redeem(ctx, hash, f.CreatedAt, access, f); {
 	case errors.Is(err, ErrUsed): // redeemed at the same moment by another request
 		return Tokens{}, s.reused(ctx, code.GrantID, c.ID, EndCodeReuse, gone)
 	case errors.Is(err, ErrNotFound): // the grant ended meanwhile
@@ -97,6 +97,22 @@ func (s *Server) exchangeCode(ctx context.Context, r TokenRequest) (Tokens, erro
 		return Tokens{}, fmt.Errorf("oauth2 server: redeem: %w", err)
 	}
 	return out, nil
+}
+
+// first makes the first tokens of g and the refresh family they start.
+func (s *Server) first(g Grant, clientID string) (Tokens, Token, Family, error) {
+	family, err := newFamily(s.random)
+	if err != nil {
+		return Tokens{}, Token{}, Family{}, err
+	}
+	out, access, err := s.mint(g, clientID, family)
+	if err != nil {
+		return Tokens{}, Token{}, Family{}, err
+	}
+	return out, access, Family{
+		Hash: Hash(family), GrantID: g.ID, ClientID: clientID, CreatedAt: access.CreatedAt, ExpiresAt: g.ExpiresAt,
+		CurrentHash: Hash(out.RefreshToken),
+	}, nil
 }
 
 // sameRedirect reports whether the token request's redirect_uri is the
@@ -150,70 +166,88 @@ func (s *Server) refresh(ctx context.Context, r TokenRequest) (Tokens, error) {
 		return Tokens{}, err
 	}
 	invalid := protocolError(CodeInvalidGrant, "the refresh token is unknown, used or over")
-	hash := Hash(r.RefreshToken)
-	t, err := s.store.Token(ctx, hash)
+	// A token without a family is refused and ends nothing: only a token
+	// of a known family says which grant a copy came from.
+	family, ok := refreshFamily(s.cfg.RefreshPrefix, r.RefreshToken)
+	if !ok {
+		return Tokens{}, invalid
+	}
+	hash := Hash(family)
+	f, err := s.store.Family(ctx, hash)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return Tokens{}, invalid
 	case err != nil:
 		return Tokens{}, err
-	case !t.Refresh || t.ClientID != c.ID || expired(t.ExpiresAt, s.now()):
+	// Another client's token says nothing about the grant, as with a code.
+	case f.ClientID != c.ID || expired(f.ExpiresAt, s.now()):
 		return Tokens{}, invalid
-	case t.UsedAt != nil:
-		return s.again(ctx, t, r.RefreshToken, invalid)
+	case !equalHash(r.RefreshToken, f.CurrentHash):
+		return s.again(ctx, f, r.RefreshToken, invalid)
 	}
-	g, err := s.live(ctx, t.GrantID, c.ID)
+	return s.rotate(ctx, f, family, r.RefreshToken, invalid)
+}
+
+// rotate answers the current token of family f with the next one.
+func (s *Server) rotate(ctx context.Context, f Family, family, refresh string, invalid error) (Tokens, error) {
+	g, err := s.live(ctx, f.GrantID, f.ClientID)
 	if err != nil {
 		return Tokens{}, err
 	}
-	out, access, refresh, err := s.mint(g, c.ID)
+	out, access, err := s.mint(g, f.ClientID, family)
 	if err != nil {
 		return Tokens{}, err
 	}
-	sealed, err := seal(s.random, r.RefreshToken, out)
+	sealed, err := seal(s.random, refresh, out)
 	if err != nil {
 		return Tokens{}, err
 	}
-	switch err := s.store.Rotate(ctx, hash, s.now(), sealed, access, refresh); {
+	switch err := s.store.RotateFamily(ctx, f.Hash, f.CurrentHash, s.now(), Hash(out.RefreshToken), sealed, access); {
 	case errors.Is(err, ErrNotFound): // the grant ended meanwhile
 		return Tokens{}, invalid
 	case errors.Is(err, ErrUsed): // rotated at the same moment by another request
-		t, err := s.store.Token(ctx, hash)
-		if err != nil {
+		f, err := s.store.Family(ctx, f.Hash)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return Tokens{}, invalid
+		case err != nil:
 			return Tokens{}, err
 		}
-		return s.again(ctx, t, r.RefreshToken, invalid)
+		return s.again(ctx, f, refresh, invalid)
 	case err != nil:
 		return Tokens{}, fmt.Errorf("oauth2 server: rotate: %w", err)
 	}
 	return out, nil
 }
 
-// again answers a used refresh token: within the grace, the answer it
-// got (a retry after a lost response); later, the grant ends.
-func (s *Server) again(ctx context.Context, t Token, refresh string, invalid error) (Tokens, error) {
-	if t.UsedAt != nil && s.now().Sub(*t.UsedAt) <= s.cfg.RefreshGrace && t.Successor != nil {
-		if out, err := open(refresh, t.Successor); err == nil {
-			if _, err := s.live(ctx, t.GrantID, t.ClientID); err != nil {
+// again answers a token of family f that is not its current one: the
+// previous one within the grace gets the answer it got (a retry after a
+// lost response); any other, at any age, is a copy and ends the grant.
+func (s *Server) again(ctx context.Context, f Family, refresh string, invalid error) (Tokens, error) {
+	if f.PreviousUsedAt != nil && s.now().Sub(*f.PreviousUsedAt) <= s.cfg.RefreshGrace && f.Successor != nil &&
+		equalHash(refresh, f.PreviousHash) {
+		if out, err := open(refresh, f.Successor); err == nil {
+			if _, err := s.live(ctx, f.GrantID, f.ClientID); err != nil {
 				return Tokens{}, err
 			}
-			s.onEvent(Event{Kind: "refresh_retry", ClientID: t.ClientID})
+			s.onEvent(Event{Kind: "refresh_retry", ClientID: f.ClientID})
 			out.ExpiresIn = max(0, int64(out.AccessUntil.Sub(s.now()).Seconds()))
 			return out, nil
 		}
 	}
-	return Tokens{}, s.reused(ctx, t.GrantID, t.ClientID, EndRefreshReuse, invalid)
+	return Tokens{}, s.reused(ctx, f.GrantID, f.ClientID, EndRefreshReuse, invalid)
 }
 
-// mint makes a new access and refresh token of g.
-func (s *Server) mint(g Grant, clientID string) (Tokens, Token, Token, error) {
+// mint makes a new access token of g and the next refresh token of
+// family.
+func (s *Server) mint(g Grant, clientID, family string) (Tokens, Token, error) {
 	access, accessHash, err := NewToken(s.random, s.cfg.AccessPrefix)
 	if err != nil {
-		return Tokens{}, Token{}, Token{}, err
+		return Tokens{}, Token{}, err
 	}
-	refresh, refreshHash, err := NewToken(s.random, s.cfg.RefreshPrefix)
+	refresh, err := newRefresh(s.random, s.cfg.RefreshPrefix, family)
 	if err != nil {
-		return Tokens{}, Token{}, Token{}, err
+		return Tokens{}, Token{}, err
 	}
 	now := s.now()
 	until := now.Add(s.cfg.AccessTokenLifetime)
@@ -224,10 +258,7 @@ func (s *Server) mint(g Grant, clientID string) (Tokens, Token, Token, error) {
 		AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(until.Sub(now).Seconds()), RefreshToken: refresh,
 		Scopes: g.Scopes, Scope: joinScopes(g.Scopes), AccessUntil: until,
 	}
-	return out,
-		Token{Hash: accessHash, GrantID: g.ID, ClientID: clientID, CreatedAt: now, ExpiresAt: until},
-		Token{Hash: refreshHash, GrantID: g.ID, ClientID: clientID, Refresh: true, CreatedAt: now, ExpiresAt: g.ExpiresAt},
-		nil
+	return out, Token{Hash: accessHash, GrantID: g.ID, ClientID: clientID, CreatedAt: now, ExpiresAt: until}, nil
 }
 
 func joinScopes(scopes []string) string { return strings.Join(scopes, " ") }
@@ -303,7 +334,8 @@ func gcm(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// Revoke ends the grant of a token at its client's request (RFC 7009).
+// Revoke ends the grant of a token at its client's request (RFC 7009):
+// an access token, or a refresh token of any age of the grant's family.
 // A token that is unknown or another client's is left alone without an
 // error, as the RFC asks.
 func (s *Server) Revoke(ctx context.Context, token, clientID, secret string) error {
@@ -311,27 +343,41 @@ func (s *Server) Revoke(ctx context.Context, token, clientID, secret string) err
 	if err != nil {
 		return err
 	}
-	t, err := s.store.Token(ctx, Hash(token))
-	switch {
-	case errors.Is(err, ErrNotFound):
-		return nil
-	case err != nil:
-		return err
-	case t.ClientID != c.ID:
+	var grantID, owner string
+	if family, ok := refreshFamily(s.cfg.RefreshPrefix, token); ok {
+		f, err := s.store.Family(ctx, Hash(family))
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return nil
+		case err != nil:
+			return err
+		}
+		grantID, owner = f.GrantID, f.ClientID
+	} else {
+		t, err := s.store.Token(ctx, Hash(token))
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return nil
+		case err != nil:
+			return err
+		}
+		grantID, owner = t.GrantID, t.ClientID
+	}
+	if owner != c.ID {
 		return nil
 	}
-	return s.end(ctx, t.GrantID, EndClient)
+	return s.end(ctx, grantID, EndClient)
 }
 
 // AccessToken is the grant an access token stands for, if the token is
 // live; the application then checks the grant itself (revoked, expired)
-// and its scopes. [ErrNotFound] for an unknown, refresh or expired token.
+// and its scopes. [ErrNotFound] for an unknown or expired token.
 func (s *Server) AccessToken(ctx context.Context, token string) (Token, error) {
 	t, err := s.store.Token(ctx, Hash(token))
 	if err != nil {
 		return Token{}, err
 	}
-	if t.Refresh || expired(t.ExpiresAt, s.now()) {
+	if expired(t.ExpiresAt, s.now()) {
 		return Token{}, ErrNotFound
 	}
 	return t, nil

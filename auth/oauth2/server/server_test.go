@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +64,13 @@ type world struct {
 
 func newWorld(t *testing.T, opts ...server.Option) *world {
 	t.Helper()
+	return newWorldWith(t, func(m *server.MemoryStore) server.Store { return m }, opts...)
+}
+
+// newWorldWith serves from wrap(store), so a test can step between the
+// server's reads and writes.
+func newWorldWith(t *testing.T, wrap func(*server.MemoryStore) server.Store, opts ...server.Option) *world {
+	t.Helper()
 	w := &world{store: server.NewMemoryStore(), now: time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)}
 	w.grants = &grants{live: map[string]server.Grant{}, ended: map[string]server.EndReason{}}
 	opts = append([]server.Option{server.WithClock(func() time.Time { return w.now })}, opts...)
@@ -69,7 +78,7 @@ func newWorld(t *testing.T, opts ...server.Option) *world {
 		Issuer: issuer, Resource: resource, AuthorizationEndpoint: issuer + "/connect", TokenEndpoint: issuer + "/oauth/token",
 		RevocationEndpoint: issuer + "/oauth/revoke", RegistrationEndpoint: issuer + "/oauth/register", Scopes: []string{"chat:read", "chat:write"},
 		AccessPrefix: "t_oat_", RefreshPrefix: "t_ort_", CodePrefix: "t_oac_", ClientSecretPrefix: "t_ocs_",
-	}, w.store, w.grants, opts...)
+	}, wrap(w.store), w.grants, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,8 +419,176 @@ func TestSweepDeletesWhatIsOverAndUnclaimedClients(t *testing.T) {
 	if !errors.Is(err, server.ErrNotFound) {
 		t.Fatalf("an access token over its hour stays: %v", err)
 	}
-	_, err = w.store.Token(t.Context(), server.Hash(tokens.RefreshToken))
+	if _, err := w.refresh(t, tokens.RefreshToken); err != nil {
+		t.Fatalf("the refresh token of a live grant went: %v", err)
+	}
+}
+
+// grant runs the code flow for grant g and returns its first tokens.
+func (w *world) grant(t *testing.T, g string) server.Tokens {
+	t.Helper()
+	code, v := w.code(t, g)
+	tokens, err := w.exchange(t, "app", code, v)
 	if err != nil {
-		t.Fatalf("a refresh token of a live grant went: %v", err)
+		t.Fatal(err)
+	}
+	return tokens
+}
+
+func TestARefreshTokenSeenAgainAtAnyAgeEndsTheGrant(t *testing.T) {
+	w := newWorld(t)
+	first := w.grant(t, "g1")
+	latest := first
+	for range 3 {
+		next, err := w.refresh(t, latest.RefreshToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest = next
+		w.now = w.now.Add(time.Hour)
+	}
+	w.now = w.now.Add(60 * 24 * time.Hour)
+	if _, err := w.s.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := w.refresh(t, first.RefreshToken)
+	if !invalidGrant(err) || w.grants.endedBy("g1") != server.EndRefreshReuse {
+		t.Fatalf("a copy after 60 days: %v, ended by %q", err, w.grants.endedBy("g1"))
+	}
+	_, err = w.refresh(t, latest.RefreshToken)
+	if !invalidGrant(err) {
+		t.Fatalf("the current token after the grant ended: %v", err)
+	}
+}
+
+func TestAnOlderTokenWithinTheGraceEndsTheGrant(t *testing.T) {
+	w := newWorld(t)
+	first := w.grant(t, "g1")
+	second, err := w.refresh(t, first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.refresh(t, second.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+	// Only the token rotated last is a retry; the client already used
+	// the answer to the first.
+	_, err = w.refresh(t, first.RefreshToken)
+	if !invalidGrant(err) || w.grants.endedBy("g1") != server.EndRefreshReuse {
+		t.Fatalf("an older token: %v, ended by %q", err, w.grants.endedBy("g1"))
+	}
+}
+
+func TestARefreshTokenOfAnUnknownFamilyEndsNothing(t *testing.T) {
+	w := newWorld(t)
+	tokens := w.grant(t, "g1")
+	random := func(n int) string {
+		b := make([]byte, n)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	family, _, _ := strings.Cut(strings.TrimPrefix(tokens.RefreshToken, "t_ort_"), ".")
+	for name, token := range map[string]string{
+		"unknown family":   "t_ort_" + random(16) + "." + random(32),
+		"without a family": "t_ort_" + random(32),
+		"without a secret": "t_ort_" + family + ".",
+		"another prefix":   "t_oat_" + family + "." + random(32),
+		"g1 as the family": "t_ort_g1." + random(32),
+	} {
+		_, err := w.refresh(t, token)
+		if !invalidGrant(err) || w.grants.endedBy("g1") != "" {
+			t.Fatalf("%s: %v, ended by %q", name, err, w.grants.endedBy("g1"))
+		}
+	}
+	_, err := w.s.Exchange(t.Context(), server.TokenRequest{GrantType: server.GrantRefresh, RefreshToken: tokens.RefreshToken, ClientID: "other"})
+	if !invalidGrant(err) || w.grants.endedBy("g1") != "" {
+		t.Fatalf("another client: %v, ended by %q", err, w.grants.endedBy("g1"))
+	}
+	if _, err := w.refresh(t, tokens.RefreshToken); err != nil {
+		t.Fatalf("the grant's own token after the attempts: %v", err)
+	}
+}
+
+// barrier holds the first two family reads until both happened, so two
+// refreshes read the same current token before either rotates.
+type barrier struct {
+	*server.MemoryStore
+	reads   atomic.Int32
+	waiting sync.WaitGroup
+}
+
+func (b *barrier) Family(ctx context.Context, hash []byte) (server.Family, error) {
+	f, err := b.MemoryStore.Family(ctx, hash)
+	if b.reads.Add(1) <= 2 {
+		b.waiting.Done()
+		b.waiting.Wait()
+	}
+	return f, err
+}
+
+func TestTwoRefreshesAtOnceRotateOnceAndGetTheSameAnswer(t *testing.T) {
+	b := &barrier{}
+	b.waiting.Add(2)
+	var retries atomic.Int32
+	w := newWorldWith(t, func(m *server.MemoryStore) server.Store {
+		b.MemoryStore = m
+		return b
+	}, server.WithEvents(func(e server.Event) {
+		if e.Kind == "refresh_retry" {
+			retries.Add(1)
+		}
+	}))
+	first := w.grant(t, "g1")
+	var answers [2]server.Tokens
+	var errs [2]error
+	var done sync.WaitGroup
+	for i := range 2 {
+		done.Go(func() { answers[i], errs[i] = w.refresh(t, first.RefreshToken) })
+	}
+	done.Wait()
+	if errs[0] != nil || errs[1] != nil || answers[0].RefreshToken != answers[1].RefreshToken || answers[0].AccessToken != answers[1].AccessToken {
+		t.Fatalf("answers %v, %v", errs, answers)
+	}
+	if w.grants.endedBy("g1") != "" || retries.Load() != 1 {
+		t.Fatalf("ended by %q, %d retries: one rotation and one answer again", w.grants.endedBy("g1"), retries.Load())
+	}
+	if _, err := w.refresh(t, answers[0].RefreshToken); err != nil {
+		t.Fatalf("the one next token: %v", err)
+	}
+}
+
+func TestAGrantKeepsOneRefreshFamilyHoweverOftenItRefreshes(t *testing.T) {
+	w := newWorld(t)
+	latest := w.grant(t, "g1")
+	for range 100 {
+		next, err := w.refresh(t, latest.RefreshToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest = next
+		w.now = w.now.Add(time.Hour)
+	}
+	if _, err := w.s.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if w.store.Families() != 1 || w.store.Tokens() != 0 {
+		t.Fatalf("after 100 refreshes: %d families, %d access tokens", w.store.Families(), w.store.Tokens())
+	}
+}
+
+func TestRevokingWithAnyRefreshTokenOfTheGrantEndsIt(t *testing.T) {
+	w := newWorld(t)
+	first := w.grant(t, "g1")
+	if _, err := w.refresh(t, first.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+	err := w.s.Revoke(t.Context(), first.RefreshToken, "app", "")
+	if err != nil || w.grants.endedBy("g1") != server.EndClient {
+		t.Fatalf("revoke with a rotated token: %v, %q", err, w.grants.endedBy("g1"))
+	}
+	if w.store.Families() != 0 {
+		t.Fatal("the family outlived its grant")
 	}
 }

@@ -19,12 +19,14 @@ never decides what a grant may do. Standard library only.
   metadata documents 1 h, kept 24 h while unreachable, unclaimed dynamic
   clients 24 h by default). `New` refuses an issuer or resource that is
   not https (http only on localhost)
-- Ports: `Store` (clients, codes, tokens; each method atomic, `Redeem`
-  and `Rotate` compare-and-set; `NewMemoryStore` for tests) and `Grants`
+- Ports: `Store` (clients, codes, access tokens and one refresh `Family`
+  per grant; each method atomic, `Redeem` and `RotateFamily`
+  compare-and-set; `NewMemoryStore` for tests) and `Grants`
   (`Live`, which must give an end, and `End` with an `EndReason`:
   `code_reuse`, `refresh_reuse`, `client`; the set may grow). `Sweep`
-  deletes what is over and unclaimed dynamic clients; run it from a cron
-  job
+  deletes what is over, previous refresh tokens and sealed answers past
+  the grace (`ClearPrevious`) and unclaimed dynamic clients; run it from
+  a cron job
 - Options: `WithMetadataDocuments(*http.Client)` reads Client ID Metadata
   Documents; the client must guard the dial (`security/netutil`), since an
   https `client_id` names any host. Each fetch has 5 s, follows no
@@ -69,10 +71,19 @@ never decides what a grant may do. Standard library only.
 - A code is redeemed with its tokens in one step, so a failure leaves it
   for a retry. A code presented twice by its own client ends the grant; another
   client's attempt or a wrong verifier ends nothing and leaves the code
-- A refresh token rotates. Used again within the grace by the same
-  client, it gets the same answer, sealed with a key derived from the
-  refresh token itself (HKDF, AES-GCM), so the store alone cannot read
-  it; later, the grant ends
+- A refresh token is `<prefix><family>.<secret>`: the family is a random
+  128-bit value made with the grant's first tokens (stored only as its
+  hash), the secret is new on every rotation, and the store keeps one
+  `Family` per grant (current secret, previous secret with its use and
+  sealed answer only for the grace). The previous token, used again
+  within the grace by the same client, gets the same answer, sealed with a
+  key derived from that token (HKDF, AES-GCM), so the store alone cannot
+  read it; any other token of the family, at any age, ends the grant. An
+  unknown family, a token without one, or another client's token ends
+  nothing, so knowing a grant's or client's id ends no grant. Rotation is
+  a compare-and-set on the current secret: of two refreshes at once one
+  rotates and the other gets its answer again. Revoking with any refresh
+  token of the family ends the grant
 - Errors go back to a redirect URI only once it is the client's own
 
 ## Out of scope

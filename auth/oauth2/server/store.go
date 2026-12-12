@@ -83,20 +83,42 @@ type Code struct {
 	UsedAt    *time.Time
 }
 
-// Token is an access or refresh token as stored.
+// Token is an access token as stored. Refresh tokens live in their
+// grant's [Family].
 type Token struct {
 	Hash      []byte
 	GrantID   string
 	ClientID  string
-	Refresh   bool
 	CreatedAt time.Time
 	ExpiresAt time.Time
-	// UsedAt and Successor are set when a refresh token is rotated:
-	// Successor is the answer sealed with a key only the refresh token
-	// gives, so a retry within the grace gets it again and the store
-	// alone cannot read it.
-	UsedAt    *time.Time
-	Successor []byte
+}
+
+// Family is the refresh state of one grant, one record for the grant's
+// whole life however often it refreshes. A refresh token reads
+// <prefix><family>.<secret>: the family is a random 128-bit value made
+// with the grant's first tokens, the secret is new on every rotation. A
+// token of a known family whose secret is neither the current one nor the
+// previous one within the retry grace is a copy, at any age, and ends
+// the grant; an unknown family ends nothing, so knowing a grant's or a
+// client's id ends no one's grant.
+type Family struct {
+	// Hash is the [Hash] of the family part; the family itself is only
+	// in the tokens.
+	Hash      []byte
+	GrantID   string
+	ClientID  string
+	CreatedAt time.Time
+	// ExpiresAt is the grant's end; refreshing never moves it.
+	ExpiresAt time.Time
+	// CurrentHash is the [Hash] of the refresh token that rotates next.
+	CurrentHash []byte
+	// PreviousHash, PreviousUsedAt and Successor are the token rotated
+	// last, when, and its answer sealed with a key only that token gives,
+	// so a retry within the grace gets it again and the store alone cannot
+	// read it. [Store.ClearPrevious] removes them after the grace.
+	PreviousHash   []byte
+	PreviousUsedAt *time.Time
+	Successor      []byte
 }
 
 // Store keeps the protocol's state. Implementations make each method
@@ -113,25 +135,37 @@ type Store interface {
 	SaveCode(ctx context.Context, c Code) error
 	// Code is the code of hash, used or not; [ErrNotFound] if unknown.
 	Code(ctx context.Context, hash []byte) (Code, error)
-	// Redeem marks the code of hash used at at and stores access and
-	// refresh, in one step: a compare-and-set on the code being unused
-	// ([ErrUsed] when it was), so a failure leaves the code unused and its
-	// client may retry. [ErrNotFound] when the code is gone (its grant
-	// ended).
-	Redeem(ctx context.Context, hash []byte, at time.Time, access, refresh Token) error
+	// Redeem marks the code of hash used at at and stores access and the
+	// grant's new refresh family, in one step: a compare-and-set on the
+	// code being unused ([ErrUsed] when it was), so a failure leaves the
+	// code unused and its client may retry. [ErrNotFound] when the code is
+	// gone (its grant ended).
+	Redeem(ctx context.Context, hash []byte, at time.Time, access Token, family Family) error
 
-	// Token is the token of hash; [ErrNotFound] if unknown.
+	// Token is the access token of hash; [ErrNotFound] if unknown.
 	Token(ctx context.Context, hash []byte) (Token, error)
-	// Rotate marks the refresh token of hash used at at with successor and
-	// stores access and refresh, in one step: a compare-and-set on UsedAt
-	// being unset ([ErrUsed] when it was set). [ErrNotFound] when the token
-	// is gone (its grant ended).
-	Rotate(ctx context.Context, hash []byte, at time.Time, successor []byte, access, refresh Token) error
-	// DeleteGrantTokens deletes every token and code of a grant, used ones
-	// included: once the grant ended there is nothing left to detect.
+
+	// Family is the refresh family of hash; [ErrNotFound] if unknown.
+	Family(ctx context.Context, hash []byte) (Family, error)
+	// RotateFamily moves the family of hash on and stores access, in one
+	// step: a compare-and-set on its CurrentHash being current ([ErrUsed]
+	// when another rotation moved it), after which PreviousHash is
+	// current, PreviousUsedAt at, Successor successor and CurrentHash next.
+	// [ErrNotFound] when the family is gone (its grant ended).
+	RotateFamily(ctx context.Context, hash, current []byte, at time.Time, next, successor []byte, access Token) error
+	// ClearPrevious removes PreviousHash, PreviousUsedAt and Successor of
+	// every family rotated before before: past the grace a previous token
+	// is a copy like any other, and the sealed answer is not kept longer
+	// than it is needed.
+	ClearPrevious(ctx context.Context, before time.Time) error
+
+	// DeleteGrantTokens deletes every access token, code and refresh
+	// family of a grant: once the grant ended there is nothing left to
+	// detect.
 	DeleteGrantTokens(ctx context.Context, grantID string) error
-	// DeleteExpired deletes the codes and tokens over at now. A used
-	// refresh token stays until then, so its reuse is seen.
+	// DeleteExpired deletes the codes, access tokens and families over at
+	// now. A family stays until its grant's end, so a copy of any of its
+	// tokens is seen.
 	DeleteExpired(ctx context.Context, now time.Time) error
 	// DeleteUnclaimedClients deletes the dynamically registered clients
 	// created before before that no grant names, and says how many.

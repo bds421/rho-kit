@@ -76,7 +76,9 @@ type EndReason string
 const (
 	// EndCodeReuse: a code was presented again by its client: it was copied.
 	EndCodeReuse EndReason = "code_reuse"
-	// EndRefreshReuse: a used refresh token came back after the grace.
+	// EndRefreshReuse: a refresh token of the grant came back that is
+	// neither its current one nor a retry of the previous one within the
+	// grace, at any age.
 	EndRefreshReuse EndReason = "refresh_reuse"
 	// EndClient: the client revoked a token (RFC 7009).
 	EndClient EndReason = "client"
@@ -201,11 +203,15 @@ func validIssuer(u string) bool {
 	return p.Scheme == "https" || (p.Scheme == "http" && (p.Hostname() == "localhost" || loopback(p.Hostname())))
 }
 
-// Sweep deletes the codes and tokens that are over and the dynamic
-// clients no grant names after UnclaimedLifetime; run it now and then
+// Sweep deletes the codes, tokens and refresh families that are over,
+// the previous refresh tokens and sealed answers past the grace, and the
+// dynamic clients no grant names after UnclaimedLifetime; run it now and then
 // (a cron job). It says how many clients went.
 func (s *Server) Sweep(ctx context.Context) (int, error) {
 	now := s.now()
+	if err := s.store.ClearPrevious(ctx, now.Add(-s.cfg.RefreshGrace)); err != nil {
+		return 0, fmt.Errorf("oauth2 server: clear previous refresh tokens: %w", err)
+	}
 	if err := s.store.DeleteExpired(ctx, now); err != nil {
 		return 0, fmt.Errorf("oauth2 server: delete expired: %w", err)
 	}

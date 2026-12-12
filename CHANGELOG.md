@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.96.0 (unreleased)
+
+Breaking for own `server.Store` implementations of `auth/oauth2/server`
+(refresh families below), and for refresh tokens issued by v2.95.0: they
+are refused (`invalid_grant`, nothing ends) and their client signs in
+again.
+
+### auth/oauth2/server
+
+- **breaking: a copy of a refresh token ends its grant at any age, in one
+  record per grant.** A refresh token is now `<prefix><family>.<secret>`:
+  the family is a random 128-bit value made with the grant's first
+  tokens and stored only as its hash; the secret is new on every
+  rotation. The store keeps one `Family` per grant with the current
+  secret, and the previous one with its use and sealed answer only for
+  `RefreshGrace`. The previous token within the grace gets its answer
+  again; any other token of the family ends the grant however old it is
+  (RFC 9700 section 4.14.2); an unknown family ends nothing, so knowing a
+  grant's id ends no grant. Before, every rotated token stayed as its own
+  row until the grant ended, and deleting them earlier lost the
+  detection. `Store` changes: `Redeem` takes the first `Family` instead of
+  a refresh `Token`; `Family`, `RotateFamily` (a compare-and-set on the
+  current secret, `ErrUsed` when it moved) and `ClearPrevious` replace
+  `Rotate`; `Token` is an access token only (no `Refresh`, `UsedAt`,
+  `Successor`); `DeleteGrantTokens` and `DeleteExpired` include families.
+  `Sweep` calls `ClearPrevious` with the grace. `Revoke` with any refresh
+  token of a family ends its grant.
+
 ## v2.95.0 — 2026-12-12
 
 ### auth/oauth2/server (new module)
