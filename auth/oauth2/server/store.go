@@ -84,7 +84,9 @@ type Code struct {
 }
 
 // Token is an access token as stored. Refresh tokens live in their
-// grant's [Family].
+// grant's [Family]. A store keeps CreatedAt and ExpiresAt as given (a
+// minute of rounding apart is tolerated): a token that lives longer than
+// the access-token lifetime is no access token.
 type Token struct {
 	Hash      []byte
 	GrantID   string

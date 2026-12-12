@@ -379,9 +379,9 @@ func (s *Server) Revoke(ctx context.Context, token, clientID, secret string) err
 // live; the application then checks the grant itself (revoked, expired)
 // and its scopes. [ErrNotFound] for an unknown or expired token, and for
 // one that is no access token: a refresh token by its prefix or form, or a
-// stored token that lives longer than [Config.AccessTokenLifetime] (a
-// refresh token of v2.95.0 a store still holds lives as long as its
-// grant). Lowering the lifetime therefore refuses access tokens issued
+// stored token that lives longer than [Config.AccessTokenLifetime] and a
+// minute (a refresh token of v2.95.0 a store still holds lives as long
+// as its grant). Lowering the lifetime therefore refuses access tokens issued
 // before at once; their clients refresh.
 func (s *Server) AccessToken(ctx context.Context, token string) (Token, error) {
 	if _, ok := refreshFamily(s.cfg.RefreshPrefix, token); ok || s.refreshPrefixed(token) {
@@ -391,11 +391,15 @@ func (s *Server) AccessToken(ctx context.Context, token string) (Token, error) {
 	if err != nil {
 		return Token{}, err
 	}
-	if expired(t.ExpiresAt, s.now()) || t.ExpiresAt.Sub(t.CreatedAt) > s.cfg.AccessTokenLifetime {
+	if expired(t.ExpiresAt, s.now()) || t.ExpiresAt.Sub(t.CreatedAt) > s.cfg.AccessTokenLifetime+lifetimeSlack {
 		return Token{}, ErrNotFound
 	}
 	return t, nil
 }
+
+// lifetimeSlack lets a store round or stamp CreatedAt and ExpiresAt apart
+// a little; a v2.95.0 refresh token lives as long as its grant, days.
+const lifetimeSlack = time.Minute
 
 // refreshPrefixed reports whether token carries the refresh prefix and
 // not the access prefix, where the two differ.

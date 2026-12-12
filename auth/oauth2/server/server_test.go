@@ -675,3 +675,22 @@ func TestARefreshThatLostARaceToTwoRotationsEndsNothing(t *testing.T) {
 		t.Fatalf("the winner's token after the race: %v", err)
 	}
 }
+
+// rounding stores ExpiresAt rounded up to the next second, as a database
+// column of coarser precision might.
+type rounding struct{ *server.MemoryStore }
+
+func (r rounding) Redeem(ctx context.Context, hash []byte, at time.Time, access server.Token, family server.Family) error {
+	access.ExpiresAt = access.ExpiresAt.Truncate(time.Second).Add(time.Second)
+	return r.MemoryStore.Redeem(ctx, hash, at, access, family)
+}
+
+func TestAnAccessTokenARoundingStoreKeptStillWorks(t *testing.T) {
+	w := newWorldWith(t, func(m *server.MemoryStore) server.Store { return rounding{m} })
+	w.now = w.now.Add(123 * time.Millisecond)
+	tokens := w.grant(t, "g1")
+	got, err := w.s.AccessToken(t.Context(), tokens.AccessToken)
+	if err != nil || got.GrantID != "g1" {
+		t.Fatalf("the access token of a rounding store: %+v, %v", got, err)
+	}
+}

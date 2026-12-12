@@ -23,11 +23,11 @@ lives longer than `AccessTokenLifetime`).
   (RFC 9700 section 4.14.2). Only the token rotated last counts as a
   retry: after a burst s1 to s2 to s3, a late s1 ends the grant. A refresh
   that loses a rotation race to two rotations is refused without ending
-  the grant and reported as the event `refresh_race_lost`. An unknown family ends nothing, so knowing a grant's id ends
-  no grant. No part of a refresh token may be logged: the family is its
-  first 22 characters after the prefix. Before, every rotated token stayed as its own
-  row until the grant ended, and deleting them earlier lost the
-  detection. `Store` changes: `Redeem` takes the first `Family` instead of
+  the grant and reported as the event `refresh_race_lost`. An unknown
+  family ends nothing, so knowing a grant's id ends no grant. No part of
+  a refresh token may be logged: the family is its first 22 characters
+  after the prefix. Before, every rotated token stayed as its own row
+  until the grant ended, and deleting them earlier lost the detection. `Store` changes: `Redeem` takes the first `Family` instead of
   a refresh `Token`; `Family`, `RotateFamily` (a compare-and-set on the
   current secret, `ErrUsed` when it moved) and `ClearPrevious` replace
   `Rotate`; `Token` is an access token only (no `Refresh`, `UsedAt`,
