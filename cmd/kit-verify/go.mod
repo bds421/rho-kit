@@ -19,8 +19,8 @@ module github.com/bds421/rho-kit/cmd/kit-verify/v2
 go 1.27.5
 
 require (
-	github.com/bds421/rho-kit/core/v2 v2.95.0
-	github.com/bds421/rho-kit/security/v2 v2.95.0
+	github.com/bds421/rho-kit/core/v2 v2.96.0
+	github.com/bds421/rho-kit/security/v2 v2.96.0
 	github.com/stretchr/testify v1.12.1
 )
 
