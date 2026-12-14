@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
 
 	"github.com/bds421/rho-kit/core/v2/redact"
 )
@@ -75,17 +74,15 @@ func (f *Flow) VerifyLogoutToken(ctx context.Context, cfg Config, raw string, ad
 	if err != nil {
 		return LogoutToken{}, err
 	}
-	verifier, fetch, err := f.logoutVerifier(ctx, provider, cfg)
+	verifier, err := f.logoutVerifier(provider, cfg)
 	if err != nil {
 		return LogoutToken{}, err
 	}
-	refusedBefore, _ := fetch.refusals()
-	tok, err := verifyLogoutToken(ctx, verifier, f.httpClient, raw, f.now())
+	call := &logoutCall{}
+	tok, err := verifyLogoutToken(context.WithValue(ctx, logoutCallKey{}, call), verifier, f.httpClient, raw, f.now())
 	if err != nil {
-		// go-oidc does not wrap its key set's error; a refusal counted
-		// meanwhile says the keys could not be fetched again yet.
-		if refused, wait := fetch.refusals(); refused > refusedBefore {
-			return LogoutToken{}, &LogoutKeysBusyError{RetryAfter: wait}
+		if call.busy != nil {
+			return LogoutToken{}, call.busy
 		}
 		return LogoutToken{}, fmt.Errorf("%w: %w", ErrLogoutTokenInvalid, redact.WrapError("logout token", err))
 	}
@@ -110,15 +107,6 @@ func (f *Flow) VerifyLogoutToken(ctx context.Context, cfg Config, raw string, ad
 	return verified, nil
 }
 
-// logoutKeySet is the key set of an issuer's logout tokens: go-oidc's
-// remote key set, which fetches the keys again whenever a signature does
-// not verify, behind a transport that allows one fetch per keyRefetch.
-type logoutKeySet struct {
-	jwksURL string
-	keys    *oidc.RemoteKeySet
-	fetch   *boundedFetch
-}
-
 // ErrLogoutKeysBusy is matched by a [LogoutKeysBusyError].
 var ErrLogoutKeysBusy = errors.New("oauth2: the provider's keys were fetched moments ago")
 
@@ -135,68 +123,36 @@ func (e *LogoutKeysBusyError) Error() string { return ErrLogoutKeysBusy.Error() 
 // Is matches [ErrLogoutKeysBusy].
 func (e *LogoutKeysBusyError) Is(target error) bool { return target == ErrLogoutKeysBusy }
 
-// boundedFetch lets one request through per interval; the hops of a
-// redirect belong to their request. It counts the requests it refused.
-type boundedFetch struct {
-	next  http.RoundTripper
-	every time.Duration
-	now   func() time.Time
-
-	mu      sync.Mutex
-	last    time.Time
-	refused int
-}
-
-func (b *boundedFetch) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Response != nil { // a redirect hop of a request already let through
-		return b.next.RoundTrip(r)
-	}
-	b.mu.Lock()
-	now := b.now()
-	if !b.last.IsZero() && now.Sub(b.last) < b.every {
-		b.refused++
-		b.mu.Unlock()
-		return nil, ErrLogoutKeysBusy
-	}
-	b.last = now
-	b.mu.Unlock()
-	return b.next.RoundTrip(r)
-}
-
-// refusals is how many fetches were refused, and how long until the next
-// one is allowed.
-func (b *boundedFetch) refusals() (int, time.Duration) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refused, max(b.every-b.now().Sub(b.last), 0)
-}
-
 // signingAlgs are the algorithms go-oidc verifies.
 var signingAlgs = []string{
 	oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA,
 }
 
+// joseAlgs are signingAlgs for go-jose.
+var joseAlgs = func() []jose.SignatureAlgorithm {
+	algs := make([]jose.SignatureAlgorithm, len(signingAlgs))
+	for i, a := range signingAlgs {
+		algs[i] = jose.SignatureAlgorithm(a)
+	}
+	return algs
+}()
+
 // logoutVerifier checks logout tokens of cfg against the issuer's bounded
 // key set, kept per issuer while its discovery names the same JWKS URL.
-func (f *Flow) logoutVerifier(ctx context.Context, provider *oidc.Provider, cfg Config) (*oidc.IDTokenVerifier, *boundedFetch, error) {
+func (f *Flow) logoutVerifier(provider *oidc.Provider, cfg Config) (*oidc.IDTokenVerifier, error) {
 	var meta struct {
 		JWKSURL string   `json:"jwks_uri"`
 		Algs    []string `json:"id_token_signing_alg_values_supported"`
 	}
 	if err := provider.Claims(&meta); err != nil || meta.JWKSURL == "" {
-		return nil, nil, fmt.Errorf("%w: discovery names no jwks_uri", ErrIssuerDiscovery)
+		return nil, fmt.Errorf("%w: discovery names no jwks_uri", ErrIssuerDiscovery)
 	}
 	f.mu.Lock()
 	set, ok := f.logoutKeys[cfg.Issuer]
 	if !ok || set.jwksURL != meta.JWKSURL {
-		next := transportOf(f.httpClient)
-		// A copy of the caller's client keeps its redirect policy (an egress
-		// guard's) and timeout; only the transport is bounded.
-		fetch := &boundedFetch{next: next, every: f.keyRefetch, now: f.now}
-		client := *f.httpClient
-		client.Transport = fetch
-		// The key set keeps its context for later fetches, as the provider does.
-		set = logoutKeySet{jwksURL: meta.JWKSURL, keys: oidc.NewRemoteKeySet(oidc.ClientContext(context.WithoutCancel(ctx), &client), meta.JWKSURL), fetch: fetch}
+		// The caller's client keeps its redirect policy (an egress guard's),
+		// transport and timeout.
+		set = newLogoutKeySet(meta.JWKSURL, f.httpClient, f.keyRefetch, f.now)
 		f.logoutKeys[cfg.Issuer] = set
 	}
 	f.mu.Unlock()
@@ -204,5 +160,5 @@ func (f *Flow) logoutVerifier(ctx context.Context, provider *oidc.Provider, cfg 
 	if len(algs) == 0 {
 		algs = []string{oidc.RS256}
 	}
-	return oidc.NewVerifier(cfg.Issuer, set.keys, &oidc.Config{ClientID: cfg.ClientID, Now: f.now, SupportedSigningAlgs: algs}), set.fetch, nil
+	return oidc.NewVerifier(cfg.Issuer, set, &oidc.Config{ClientID: cfg.ClientID, Now: f.now, SupportedSigningAlgs: algs}), nil
 }

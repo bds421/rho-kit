@@ -145,6 +145,55 @@ func TestFlow_LogoutTokensBoundKeyFetches(t *testing.T) {
 	require.Error(t, err)
 }
 
+// heldTransport holds each key set (JWKS) request until released, and says
+// when one arrived.
+type heldTransport struct {
+	next    http.RoundTripper
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (h *heldTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/jwks" {
+		h.arrived <- struct{}{}
+		<-h.release
+	}
+	return h.next.RoundTrip(r)
+}
+
+// A token with an unknown key whose call did not start a fetch of its own
+// is busy, not invalid: the keys of a fetch that started before it may
+// predate a key rotation. It holds while that fetch runs and after it
+// ended, whichever the call meets.
+func TestFlow_LogoutTokenDuringAFetchIsBusy(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	rotated := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	client := *iss.Client()
+	held := &heldTransport{next: client.Transport, arrived: make(chan struct{}, 2), release: make(chan struct{})}
+	client.Transport = held
+	flow := newFlow(t, iss, oauth2.WithFlowHTTPClient(&client))
+	cfg := flowConfig(iss, "s3cret")
+	ctx := t.Context()
+	first := make(chan error, 1)
+	go func() {
+		_, err := flow.VerifyLogoutToken(ctx, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
+		first <- err
+	}()
+	<-held.arrived
+	second := make(chan error, 1)
+	go func() {
+		_, err := flow.VerifyLogoutToken(ctx, cfg, rotated.LogoutToken(t, map[string]any{"sub": "abc", "iss": iss.URL()}))
+		second <- err
+	}()
+	close(held.release)
+	require.NoError(t, <-first)
+	err := <-second
+	busy, ok := errors.AsType[*oauth2.LogoutKeysBusyError](err)
+	require.True(t, ok, "a token during a fetch it did not start: %v", err)
+	assert.Positive(t, busy.RetryAfter)
+	assert.Equal(t, 1, iss.KeyFetches())
+}
+
 // The logout key set keeps the caller's client: a jwks_uri that redirects
 // elsewhere is refused when the caller's redirect policy refuses it (an
 // egress guard's), and followed when it allows it.
