@@ -51,7 +51,7 @@ type Flow struct {
 	providers map[string]cachedProvider
 	// logoutKeys are the key sets logout tokens are checked against, per
 	// issuer, with their fetches bounded.
-	logoutKeys map[string]logoutKeySet
+	logoutKeys map[string]*logoutKeySet
 }
 
 type cachedProvider struct {
@@ -106,7 +106,7 @@ func NewFlow(state StateStore, opts ...FlowOption) (*Flow, error) {
 		cookieSecure: true,
 		now:          time.Now,
 		providers:    make(map[string]cachedProvider),
-		logoutKeys:   make(map[string]logoutKeySet),
+		logoutKeys:   make(map[string]*logoutKeySet),
 		keyRefetch:   time.Minute,
 	}
 	for _, opt := range opts {

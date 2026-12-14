@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### auth/oauth2
+
+- **fix: a logout token signed with a just-rotated key is busy, not
+  invalid, while or right after another token fetched the keys.**
+  `VerifyLogoutToken` answers `ErrLogoutTokenInvalid` for an unknown key
+  only when the keys were fetched after the call began; a token that met
+  a fetch already under way, or one that had just ended, gets
+  `LogoutKeysBusyError`, so the provider delivers it again. Before, go-oidc's
+  remote key set let such a call share that fetch's keys, and the token
+  was refused for good. The logout key set is now the kit's own: one fetch
+  at a time with the call's context, the response bounded to 1 MiB.
+
 ## v2.96.0 — 2026-12-12
 
 Breaking for own `server.Store` implementations of `auth/oauth2/server`
