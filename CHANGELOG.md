@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.97.0 — 2026-12-15
 
 ### auth/oauth2
 
