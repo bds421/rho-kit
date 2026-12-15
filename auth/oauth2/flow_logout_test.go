@@ -3,8 +3,11 @@ package oauth2_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,57 +148,200 @@ func TestFlow_LogoutTokensBoundKeyFetches(t *testing.T) {
 	require.Error(t, err)
 }
 
-// heldTransport holds each key set (JWKS) request until released, and says
-// when one arrived.
+// heldTransport holds each key set (JWKS) request until the test sends on
+// release: nil lets it through, an error fails it. It says when one arrived,
+// and a request whose context ends stops waiting.
 type heldTransport struct {
 	next    http.RoundTripper
 	arrived chan struct{}
-	release chan struct{}
+	release chan error
+}
+
+func newHeldTransport(next http.RoundTripper) *heldTransport {
+	return &heldTransport{next: next, arrived: make(chan struct{}, 2), release: make(chan error)}
 }
 
 func (h *heldTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Path == "/jwks" {
 		h.arrived <- struct{}{}
-		<-h.release
+		select {
+		case err := <-h.release:
+			if err != nil {
+				return nil, err
+			}
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 	}
 	return h.next.RoundTrip(r)
 }
 
-// A token with an unknown key whose call did not start a fetch of its own
-// is busy, not invalid: the keys of a fetch that started before it may
-// predate a key rotation. It holds while that fetch runs and after it
-// ended, whichever the call meets.
-func TestFlow_LogoutTokenDuringAFetchIsBusy(t *testing.T) {
+// askedCtx closes asked when a call first asks whether its context ended:
+// a call whose key is not cached does so right before it waits for the key
+// fetch another call runs.
+type askedCtx struct {
+	context.Context
+	once  sync.Once
+	asked chan struct{}
+}
+
+func newAskedCtx(ctx context.Context) *askedCtx {
+	return &askedCtx{Context: ctx, asked: make(chan struct{})}
+}
+
+func (c *askedCtx) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}
+
+// heldFlow is a flow whose key fetches the test holds, with a clock that
+// stands still.
+func heldFlow(t *testing.T, iss *oauth2test.Issuer) (*oauth2.Flow, *heldTransport) {
+	t.Helper()
+	client := *iss.Client()
+	held := newHeldTransport(client.Transport)
+	client.Transport = held
+	now := time.Now()
+	return newFlow(t, iss, oauth2.WithFlowHTTPClient(&client), oauth2.WithFlowClock(func() time.Time { return now })), held
+}
+
+// verifyAsync runs VerifyLogoutToken in its own goroutine.
+func verifyAsync(ctx context.Context, flow *oauth2.Flow, cfg oauth2.Config, raw string) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := flow.VerifyLogoutToken(ctx, cfg, raw)
+		done <- err
+	}()
+	return done
+}
+
+// requireBusy checks err is a busy answer until the next fetch is allowed.
+func requireBusy(t *testing.T, err error, what string) {
+	t.Helper()
+	busy, ok := errors.AsType[*oauth2.LogoutKeysBusyError](err)
+	require.True(t, ok, "%s: %v", what, err)
+	assert.Equal(t, time.Minute, busy.RetryAfter, what)
+}
+
+// A token with an unknown key that waited for a fetch another call started
+// before it is busy, not invalid: those keys may predate a key rotation.
+func TestFlow_LogoutTokenWaitingForAnEarlierFetchIsBusy(t *testing.T) {
 	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
 	rotated := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
-	client := *iss.Client()
-	held := &heldTransport{next: client.Transport, arrived: make(chan struct{}, 2), release: make(chan struct{})}
-	client.Transport = held
-	flow := newFlow(t, iss, oauth2.WithFlowHTTPClient(&client))
+	flow, held := heldFlow(t, iss)
 	cfg := flowConfig(iss, "s3cret")
-	ctx := t.Context()
-	first := make(chan error, 1)
-	go func() {
-		_, err := flow.VerifyLogoutToken(ctx, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
-		first <- err
-	}()
+	first := verifyAsync(t.Context(), flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
 	<-held.arrived
-	second := make(chan error, 1)
-	go func() {
-		_, err := flow.VerifyLogoutToken(ctx, cfg, rotated.LogoutToken(t, map[string]any{"sub": "abc", "iss": iss.URL()}))
-		second <- err
-	}()
-	close(held.release)
+	waiter := newAskedCtx(t.Context())
+	second := verifyAsync(waiter, flow, cfg, rotated.LogoutToken(t, map[string]any{"sub": "abc", "iss": iss.URL()}))
+	<-waiter.asked
+	held.release <- nil
 	require.NoError(t, <-first)
-	err := <-second
-	busy, ok := errors.AsType[*oauth2.LogoutKeysBusyError](err)
-	require.True(t, ok, "a token during a fetch it did not start: %v", err)
-	assert.Positive(t, busy.RetryAfter)
+	requireBusy(t, <-second, "a token that waited for an earlier fetch")
 	assert.Equal(t, 1, iss.KeyFetches())
 }
 
+// A token whose key the fetch it waited for brought verifies.
+func TestFlow_LogoutTokenVerifiesWithTheKeysAnotherCallFetched(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	flow, held := heldFlow(t, iss)
+	cfg := flowConfig(iss, "s3cret")
+	first := verifyAsync(t.Context(), flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
+	<-held.arrived
+	waiter := newAskedCtx(t.Context())
+	second := verifyAsync(waiter, flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "def"}))
+	<-waiter.asked
+	held.release <- nil
+	require.NoError(t, <-first)
+	require.NoError(t, <-second, "a token whose key the other call's fetch brought")
+	assert.Equal(t, 1, iss.KeyFetches())
+}
+
+// A failed key fetch makes the call that ran it and the calls that waited
+// for it busy: none of them saw the provider's current keys.
+func TestFlow_LogoutTokensOfAFailedFetchAreBusy(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	flow, held := heldFlow(t, iss)
+	cfg := flowConfig(iss, "s3cret")
+	first := verifyAsync(t.Context(), flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
+	<-held.arrived
+	waiter := newAskedCtx(t.Context())
+	second := verifyAsync(waiter, flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "def"}))
+	<-waiter.asked
+	held.release <- errors.New("connection reset")
+	requireBusy(t, <-first, "the call whose fetch failed")
+	requireBusy(t, <-second, "a call that waited for a failed fetch")
+}
+
+// A key fetch cut short by its call's context makes that call and the
+// calls that waited for it busy.
+func TestFlow_LogoutTokensOfACancelledFetchAreBusy(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	flow, held := heldFlow(t, iss)
+	cfg := flowConfig(iss, "s3cret")
+	ctx, cancel := context.WithCancel(t.Context())
+	first := verifyAsync(ctx, flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
+	<-held.arrived
+	waiter := newAskedCtx(t.Context())
+	second := verifyAsync(waiter, flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "def"}))
+	<-waiter.asked
+	cancel()
+	requireBusy(t, <-first, "the call whose fetch was cancelled")
+	requireBusy(t, <-second, "a call that waited for a cancelled fetch")
+}
+
+// A call whose context ends while it waits for another call's key fetch is
+// busy, not invalid.
+func TestFlow_LogoutTokenWhoseWaitEndsIsBusy(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	flow, held := heldFlow(t, iss)
+	cfg := flowConfig(iss, "s3cret")
+	first := verifyAsync(t.Context(), flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "abc"}))
+	<-held.arrived
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := flow.VerifyLogoutToken(ctx, cfg, iss.LogoutToken(t, map[string]any{"sub": "def"}))
+	requireBusy(t, err, "a call whose wait ended")
+	held.release <- nil
+	require.NoError(t, <-first)
+}
+
+// A key set larger than 1 MiB is not read to its end: the fetch fails and
+// the token is busy.
+func TestFlow_LogoutKeySetOverOneMiBIsRefused(t *testing.T) {
+	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
+	var front *httptest.Server
+	front = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"issuer":"` + front.URL + `","authorization_endpoint":"` + front.URL + `/authorize","token_endpoint":"` + front.URL + `/token","jwks_uri":"` + front.URL + `/jwks","id_token_signing_alg_values_supported":["RS256"]}`))
+		case "/jwks":
+			resp, err := iss.Client().Get(iss.URL() + "/jwks")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			keys, _ := io.ReadAll(resp.Body)
+			// The padding comes first, so the issuer's keys lie past the limit.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"padding":"` + strings.Repeat("a", 1<<20) + `",` + strings.TrimPrefix(string(keys), "{")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(front.Close)
+	now := time.Now()
+	flow := newFlow(t, iss, oauth2.WithFlowClock(func() time.Time { return now }))
+	cfg := oauth2.Config{Issuer: front.URL, ClientID: "app", RedirectURL: flowCallback}
+	_, err := flow.VerifyLogoutToken(t.Context(), cfg, iss.LogoutToken(t, map[string]any{"sub": "abc", "iss": front.URL}))
+	requireBusy(t, err, "a token whose key set is over the limit")
+	assert.Equal(t, 1, iss.KeyFetches(), "the key set was served")
+}
+
 // The logout key set keeps the caller's client: a jwks_uri that redirects
-// elsewhere is refused when the caller's redirect policy refuses it (an
+// elsewhere fails, busy, when the caller's redirect policy refuses it (an
 // egress guard's), and followed when it allows it.
 func TestFlow_LogoutKeysKeepTheClientsRedirectPolicy(t *testing.T) {
 	iss := oauth2test.NewIssuer(t, "app", "s3cret", flowCallback)
@@ -219,7 +365,7 @@ func TestFlow_LogoutKeysKeepTheClientsRedirectPolicy(t *testing.T) {
 	guarded.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
 	refusing := newFlow(t, iss, oauth2.WithFlowHTTPClient(&guarded))
 	_, err := refusing.VerifyLogoutToken(context.Background(), cfg, token())
-	require.ErrorIs(t, err, oauth2.ErrLogoutTokenInvalid)
+	require.ErrorIs(t, err, oauth2.ErrLogoutKeysBusy)
 	assert.Zero(t, iss.KeyFetches(), "the redirect was followed")
 
 	following := newFlow(t, iss)
