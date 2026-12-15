@@ -17,7 +17,11 @@
   token was refused for good. The logout key set is now the kit's own: keys
   another call's fetch brought are tried first, one fetch at a time with
   the call's context and the `WithFlowHTTPClient` client itself, at most
-  1 MiB read, keys with `use: enc` skipped.
+  1 MiB read, keys with `use: enc` skipped. The busy error unwraps to why
+  the keys could not be fetched (redacted, with safe messages such as
+  `fetch the key set: status 404`), so a failing key set URL can be logged
+  and told apart from a rotation; `ErrLogoutKeysBusy` reads "the
+  provider's current keys could not be fetched yet".
 
 ## v2.96.0 — 2026-12-12
 
