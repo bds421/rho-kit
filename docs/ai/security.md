@@ -416,8 +416,10 @@ checks the posted `logout_token` against that provider, records its jti (in
 the same Redis store; a replay fails here) and runs `admit` (for example a
 budget per provider that only verified first deliveries spend; a refusal
 forgets the jti); forged tokens make the provider's keys
-be fetched at most once a minute (sooner fails with `LogoutKeysBusyError`, answer 503 with
-`Retry-After`), through a copy of the guarded client that keeps its redirect policy; the application ends the sessions it recorded for
+be fetched at most once a minute, through the guarded client itself (its redirect policy holds;
+at most 1 MiB). A token is invalid for its key only after a fetch that started after it
+arrived and succeeded; otherwise it fails with `LogoutKeysBusyError` (a fetch too soon, a
+failed fetch, a wait whose context ended): answer 503 with `Retry-After`; the application ends the sessions it recorded for
 `Result.SID`, or for the subject when the token has no sid. Tests run against
 `auth/oauth2/oauth2test.NewIssuer`, a local provider.
 

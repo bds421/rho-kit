@@ -13,7 +13,11 @@ provider side: login redirects, code exchange, refresh, session.
   refresh-token transport.
 - **`github.com/coreos/go-oidc/v3`** drives OIDC: provider discovery
   with issuer-match validation (RFC 8414 §3.3), JWKS fetch + rotation,
-  ID-token verification (signature, alg, exp, audience, issuer).
+  ID-token verification (signature, alg, exp, audience, issuer). For
+  back-channel logout tokens the kit fetches the provider's keys itself
+  (`logout_keys.go`, bounded and attributed to the call; see
+  `VerifyLogoutToken`); go-oidc still checks the claims and
+  `github.com/go-jose/go-jose/v4` the signatures.
 
 The kit adds session/state persistence interfaces, sensible cookie
 defaults, and the wrap-into-an-http.Handler ergonomics. Security-
@@ -116,9 +120,13 @@ or UserInfo without re-discovering endpoints.
   once a `WithFlowKeyRefetchInterval` (1 min) per issuer, so forged tokens
   cannot make a fetch each (a token that would need one sooner fails with
   `*LogoutKeysBusyError{RetryAfter}`, `errors.Is` `ErrLogoutKeysBusy`: answer
-  503 with `Retry-After`, so a provider that rotated its key retries); the key
-  fetch uses a copy of the `WithFlowHTTPClient` client, so its `CheckRedirect`
-  and timeout hold; errors `ErrLogoutTokenInvalid`, `ErrLogoutTokenReplayed`. The replay cache is the state store when it
+  503 with `Retry-After`, so a provider that rotated its key retries); a token
+  is invalid for its key only after a fetch that started after it arrived and
+  succeeded, otherwise busy (a fetch too soon, a failed or cut-short fetch, a
+  wait whose context ended; RetryAfter until the next fetch, at least 1 s);
+  keys another call's fetch brought are tried first; the key fetch uses the
+  `WithFlowHTTPClient` client itself, so its `CheckRedirect` and timeout hold,
+  and reads at most 1 MiB; errors `ErrLogoutTokenInvalid`, `ErrLogoutTokenReplayed`. The replay cache is the state store when it
   implements `ReplayCache` (`auth/oauth2/redis` does), else in-process;
   `WithFlowReplayCache` sets one. The caller ends its sessions by
   `Result.SID` or subject and answers 200, or 400 `{"error":"invalid_request"}`

@@ -6,13 +6,18 @@
 
 - **fix: a logout token signed with a just-rotated key is busy, not
   invalid, while or right after another token fetched the keys.**
-  `VerifyLogoutToken` answers `ErrLogoutTokenInvalid` for an unknown key
-  only when the keys were fetched after the call began; a token that met
-  a fetch already under way, or one that had just ended, gets
-  `LogoutKeysBusyError`, so the provider delivers it again. Before, go-oidc's
-  remote key set let such a call share that fetch's keys, and the token
-  was refused for good. The logout key set is now the kit's own: one fetch
-  at a time with the call's context, the response bounded to 1 MiB.
+  `VerifyLogoutToken` answers `ErrLogoutTokenInvalid` for a token's key
+  only when a key fetch that started after the token arrived succeeded and
+  its keys do not verify it. Otherwise it answers `LogoutKeysBusyError`
+  (RetryAfter until the next fetch is allowed, at least 1 s): a fetch too
+  soon after the last one, a failed or cut-short fetch (also for the calls
+  that waited for it), or a wait whose context ended. A failed key fetch,
+  such as a redirect the client refuses, is now busy, not invalid. Before,
+  go-oidc's remote key set let a call share a fetch from before it, and the
+  token was refused for good. The logout key set is now the kit's own: keys
+  another call's fetch brought are tried first, one fetch at a time with
+  the call's context and the `WithFlowHTTPClient` client itself, at most
+  1 MiB read, keys with `use: enc` skipped.
 
 ## v2.96.0 — 2026-12-12
 
