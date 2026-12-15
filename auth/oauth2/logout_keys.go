@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"github.com/bds421/rho-kit/core/v2/redact"
 )
 
 // maxJWKSBytes bounds a provider's key set (JWKS) response.
@@ -49,6 +51,7 @@ type logoutKeySet struct {
 	keys     []jose.JSONWebKey
 	attempts int       // fetches started
 	good     int       // the number of the last fetch that succeeded
+	failed   error     // why the last fetch failed, nil after a success
 	last     time.Time // when the last fetch started
 }
 
@@ -77,7 +80,7 @@ func (s *logoutKeySet) VerifySignature(ctx context.Context, raw string) ([]byte,
 	select {
 	case s.fetching <- struct{}{}:
 	case <-ctx.Done():
-		return nil, s.busy(ctx)
+		return nil, s.busy(ctx, redact.WrapSafe("wait for the key fetch of another call", ctx.Err()))
 	}
 	defer func() { <-s.fetching }()
 	s.mu.Lock()
@@ -89,10 +92,10 @@ func (s *logoutKeySet) VerifySignature(ctx context.Context, raw string) ([]byte,
 	}
 	if !fresh {
 		if attempted && s.wait() > 0 {
-			return nil, s.busy(ctx)
+			return nil, s.busy(ctx, s.lastErr())
 		}
 		if keys, err = s.fetch(ctx); err != nil {
-			return nil, errors.Join(s.busy(ctx), err)
+			return nil, s.busy(ctx, err)
 		}
 		if payload, ok := verifyWith(jws, keys); ok {
 			return payload, nil
@@ -108,9 +111,18 @@ func (s *logoutKeySet) wait() time.Duration {
 	return s.every - s.now().Sub(s.last)
 }
 
-// busy is the busy answer of the call of ctx, recorded for VerifyLogoutToken.
-func (s *logoutKeySet) busy(ctx context.Context) *LogoutKeysBusyError {
-	busy := &LogoutKeysBusyError{RetryAfter: max(s.wait(), minLogoutRetryAfter)}
+// lastErr is why the last fetch failed, or nil.
+func (s *logoutKeySet) lastErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failed
+}
+
+// busy is the busy answer of the call of ctx, recorded for VerifyLogoutToken,
+// with why the keys could not be fetched (nil after a fetch that succeeded
+// moments ago).
+func (s *logoutKeySet) busy(ctx context.Context, cause error) *LogoutKeysBusyError {
+	busy := &LogoutKeysBusyError{RetryAfter: max(s.wait(), minLogoutRetryAfter), cause: cause}
 	if call, ok := ctx.Value(logoutCallKey{}).(*logoutCall); ok {
 		call.busy = busy
 	}
@@ -118,33 +130,53 @@ func (s *logoutKeySet) busy(ctx context.Context) *LogoutKeysBusyError {
 }
 
 // fetch fetches the keys and caches them; the caller holds fetching. A
-// failed fetch counts against the interval and keeps the cached keys.
+// failed fetch counts against the interval, keeps the cached keys and is
+// remembered as the cause of busy answers until the next fetch. Its error
+// carries safe messages (constant text, the status code), so an operator
+// can tell a broken key set URL from a key rotation.
 func (s *logoutKeySet) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
 	s.mu.Lock()
 	s.attempts++
 	n := s.attempts
 	s.last = s.now()
 	s.mu.Unlock()
+	keys, err := s.get(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.failed = err
+		return nil, err
+	}
+	s.keys, s.good, s.failed = keys, n, nil
+	return keys, nil
+}
+
+// get fetches and decodes the key set.
+func (s *logoutKeySet) get(ctx context.Context) ([]jose.JSONWebKey, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.jwksURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("key set request: %w", err)
+		return nil, redact.WrapSafe("key set request", err)
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch the key set: %w", err)
+		return nil, redact.WrapSafe("fetch the key set", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch the key set: status %d", resp.StatusCode)
+		return nil, redact.Safef("fetch the key set: status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSBytes+1))
+	if err != nil {
+		return nil, redact.WrapSafe("read the key set", err)
+	}
+	if len(body) > maxJWKSBytes {
+		return nil, redact.Safe("the key set is larger than 1 MiB")
 	}
 	var set jose.JSONWebKeySet
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(&set); err != nil {
-		return nil, fmt.Errorf("decode the key set: %w", err)
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, redact.WrapSafe("decode the key set", err)
 	}
-	s.mu.Lock()
-	s.keys, s.good = set.Keys, n
-	s.mu.Unlock()
 	return set.Keys, nil
 }
 

@@ -419,7 +419,8 @@ forgets the jti); forged tokens make the provider's keys
 be fetched at most once a minute, through the guarded client itself (its redirect policy holds;
 at most 1 MiB). A token is invalid for its key only after a fetch that started after it
 arrived and succeeded; otherwise it fails with `LogoutKeysBusyError` (a fetch too soon, a
-failed fetch, a wait whose context ended): answer 503 with `Retry-After`; the application ends the sessions it recorded for
+failed fetch, a wait whose context ended): answer 503 with `Retry-After` and log the error
+(`redact.Error`, `redact.ErrorMessage`): it unwraps to why the keys could not be fetched; the application ends the sessions it recorded for
 `Result.SID`, or for the subject when the token has no sid. Tests run against
 `auth/oauth2/oauth2test.NewIssuer`, a local provider.
 

@@ -123,7 +123,9 @@ or UserInfo without re-discovering endpoints.
   503 with `Retry-After`, so a provider that rotated its key retries); a token
   is invalid for its key only after a fetch that started after it arrived and
   succeeded, otherwise busy (a fetch too soon, a failed or cut-short fetch, a
-  wait whose context ended; RetryAfter until the next fetch, at least 1 s);
+  wait whose context ended; RetryAfter until the next fetch, at least 1 s;
+  it unwraps to why the keys could not be fetched, redacted with safe
+  messages: log it, so a failing key set URL is not taken for a rotation);
   keys another call's fetch brought are tried first; the key fetch uses the
   `WithFlowHTTPClient` client itself, so its `CheckRedirect` and timeout hold,
   and reads at most 1 MiB; errors `ErrLogoutTokenInvalid`, `ErrLogoutTokenReplayed`. The replay cache is the state store when it

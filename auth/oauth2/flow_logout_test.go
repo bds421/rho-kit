@@ -17,6 +17,7 @@ import (
 
 	"github.com/bds421/rho-kit/auth/oauth2/v2"
 	"github.com/bds421/rho-kit/auth/oauth2/v2/oauth2test"
+	"github.com/bds421/rho-kit/core/v2/redact"
 )
 
 func TestFlow_VerifyLogoutToken(t *testing.T) {
@@ -268,9 +269,14 @@ func TestFlow_LogoutTokensOfAFailedFetchAreBusy(t *testing.T) {
 	waiter := newAskedCtx(t.Context())
 	second := verifyAsync(waiter, flow, cfg, iss.LogoutToken(t, map[string]any{"sub": "def"}))
 	<-waiter.asked
-	held.release <- errors.New("connection reset")
-	requireBusy(t, <-first, "the call whose fetch failed")
-	requireBusy(t, <-second, "a call that waited for a failed fetch")
+	reset := errors.New("connection reset")
+	held.release <- reset
+	for what, err := range map[string]error{"the call whose fetch failed": <-first, "a call that waited for a failed fetch": <-second} {
+		requireBusy(t, err, what)
+		require.ErrorIs(t, err, reset, "%s carries the cause", what)
+		assert.Equal(t, "logout key set: fetch the key set", redact.SafeMessages(err), what)
+		assert.NotContains(t, errors.Unwrap(err).Error(), "connection reset", "%s: the cause is redacted", what)
+	}
 }
 
 // A key fetch cut short by its call's context makes that call and the
@@ -337,6 +343,7 @@ func TestFlow_LogoutKeySetOverOneMiBIsRefused(t *testing.T) {
 	cfg := oauth2.Config{Issuer: front.URL, ClientID: "app", RedirectURL: flowCallback}
 	_, err := flow.VerifyLogoutToken(t.Context(), cfg, iss.LogoutToken(t, map[string]any{"sub": "abc", "iss": front.URL}))
 	requireBusy(t, err, "a token whose key set is over the limit")
+	assert.Equal(t, "logout key set: the key set is larger than 1 MiB", redact.SafeMessages(err))
 	assert.Equal(t, 1, iss.KeyFetches(), "the key set was served")
 }
 
@@ -362,10 +369,13 @@ func TestFlow_LogoutKeysKeepTheClientsRedirectPolicy(t *testing.T) {
 	token := func() string { return iss.LogoutToken(t, map[string]any{"sub": "abc", "iss": front.URL}) }
 
 	guarded := *iss.Client() // a copy: the issuer hands out one client
-	guarded.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
+	refused := errors.New("redirect refused")
+	guarded.CheckRedirect = func(*http.Request, []*http.Request) error { return refused }
 	refusing := newFlow(t, iss, oauth2.WithFlowHTTPClient(&guarded))
 	_, err := refusing.VerifyLogoutToken(context.Background(), cfg, token())
 	require.ErrorIs(t, err, oauth2.ErrLogoutKeysBusy)
+	require.ErrorIs(t, err, refused, "the busy answer carries the refused redirect")
+	assert.Equal(t, "logout key set: fetch the key set", redact.SafeMessages(err))
 	assert.Zero(t, iss.KeyFetches(), "the redirect was followed")
 
 	following := newFlow(t, iss)

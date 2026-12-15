@@ -108,20 +108,34 @@ func (f *Flow) VerifyLogoutToken(ctx context.Context, cfg Config, raw string, ad
 }
 
 // ErrLogoutKeysBusy is matched by a [LogoutKeysBusyError].
-var ErrLogoutKeysBusy = errors.New("oauth2: the provider's keys were fetched moments ago")
+var ErrLogoutKeysBusy = errors.New("oauth2: the provider's current keys could not be fetched yet")
 
 // LogoutKeysBusyError is returned by [Flow.VerifyLogoutToken] when the
-// token's signature did not verify against the cached keys and fetching
-// them again was refused as too soon after the last fetch
-// ([WithFlowKeyRefetchInterval]). The token may be valid, signed with a
-// key the provider just rotated in: answer 503 with RetryAfter, so the
-// provider retries.
-type LogoutKeysBusyError struct{ RetryAfter time.Duration }
+// token's signature verified against none of the keys the call could
+// trust, and the provider's current keys could not be fetched yet: the
+// last fetch was too recent ([WithFlowKeyRefetchInterval]), the fetch
+// failed or was cut short (for the call that ran it and the calls that
+// waited for it), or the call's context ended while it waited for
+// another call's fetch. The token may be valid, signed with a key the
+// provider rotated in: answer 503 with RetryAfter, so the provider
+// retries.
+//
+// Unwrap returns why the keys could not be fetched, redacted (nil when the
+// last fetch succeeded moments ago): log it with redact.Error and
+// redact.ErrorMessage, so a key set URL that keeps failing is told apart
+// from a key rotation.
+type LogoutKeysBusyError struct {
+	RetryAfter time.Duration
+	cause      error
+}
 
 func (e *LogoutKeysBusyError) Error() string { return ErrLogoutKeysBusy.Error() }
 
 // Is matches [ErrLogoutKeysBusy].
 func (e *LogoutKeysBusyError) Is(target error) bool { return target == ErrLogoutKeysBusy }
+
+// Unwrap returns why the keys could not be fetched, redacted, or nil.
+func (e *LogoutKeysBusyError) Unwrap() error { return redact.WrapError("logout key set", e.cause) }
 
 // signingAlgs are the algorithms go-oidc verifies.
 var signingAlgs = []string{
