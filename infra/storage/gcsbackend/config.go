@@ -1,12 +1,12 @@
 package gcsbackend
 
 import (
-	"fmt"
 	"log/slog"
 
 	"google.golang.org/api/option"
 
 	"github.com/bds421/rho-kit/core/v2/config"
+	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/infra/v2/storage"
 )
 
@@ -90,7 +90,7 @@ func LoadConfig() (Config, error) {
 // Validate checks that required GCS fields are present.
 func (c Config) Validate() error {
 	if c.Bucket == "" {
-		return fmt.Errorf("STORAGE_GCS_BUCKET is required")
+		return redact.Safe("STORAGE_GCS_BUCKET is required")
 	}
 	if c.AllowInsecureEndpoint {
 		if err := storage.ValidateEndpointURLAllowingInsecure("STORAGE_GCS_ENDPOINT", c.Endpoint); err != nil {

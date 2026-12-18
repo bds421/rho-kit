@@ -1,7 +1,6 @@
 package sqldb
 
 import (
-	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
@@ -96,20 +95,20 @@ func ParseDSN(rawURL string) (Config, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid port") {
-			return Config{}, fmt.Errorf("sqldb: invalid port in DATABASE_URL")
+			return Config{}, redact.Safe("sqldb: invalid port in DATABASE_URL")
 		}
-		return Config{}, fmt.Errorf("sqldb: DATABASE_URL is invalid")
+		return Config{}, redact.Safe("sqldb: DATABASE_URL is invalid")
 	}
 	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
-		return Config{}, fmt.Errorf("sqldb: DATABASE_URL scheme must be postgres or postgresql")
+		return Config{}, redact.Safe("sqldb: DATABASE_URL scheme must be postgres or postgresql")
 	}
 	if u.Host == "" {
-		return Config{}, fmt.Errorf("sqldb: DATABASE_URL host is required")
+		return Config{}, redact.Safe("sqldb: DATABASE_URL host is required")
 	}
 
 	dbName := strings.TrimPrefix(u.Path, "/")
 	if dbName == "" {
-		return Config{}, fmt.Errorf("sqldb: DATABASE_URL database name is required")
+		return Config{}, redact.Safe("sqldb: DATABASE_URL database name is required")
 	}
 
 	port := 5432
@@ -130,7 +129,7 @@ func ParseDSN(rawURL string) (Config, error) {
 	query := u.Query()
 	for key, values := range query {
 		if len(values) > 1 {
-			return Config{}, fmt.Errorf("sqldb: DATABASE_URL query parameter %q must not be repeated", key)
+			return Config{}, redact.Safef("sqldb: DATABASE_URL query parameter %q must not be repeated", key)
 		}
 		if len(values) == 1 && values[0] != "" {
 			opts[key] = values[0]
@@ -256,19 +255,19 @@ func (f Fields) Validate(envPrefix string) error {
 		return err
 	}
 	if f.Database.Host == "" {
-		return fmt.Errorf("sqldb: DB_HOST is required")
+		return redact.Safe("sqldb: DB_HOST is required")
 	}
 	if err := validateDatabaseHost(f.Database.Host); err != nil {
 		return err
 	}
 	if f.Database.User == "" {
-		return fmt.Errorf("sqldb: %s_DB_USER is required", envPrefix)
+		return redact.Safef("sqldb: %s_DB_USER is required", envPrefix)
 	}
 	if f.Database.Password == "" {
-		return fmt.Errorf("sqldb: %s_DB_PASSWORD is required", envPrefix)
+		return redact.Safef("sqldb: %s_DB_PASSWORD is required", envPrefix)
 	}
 	if f.Database.Name == "" {
-		return fmt.Errorf("sqldb: %s_DB_NAME is required", envPrefix)
+		return redact.Safef("sqldb: %s_DB_NAME is required", envPrefix)
 	}
 	sslMode := f.Database.Option("sslmode", "")
 	if err := validatePostgresSSLMode(sslMode); err != nil {
@@ -278,7 +277,7 @@ func (f Fields) Validate(envPrefix string) error {
 	// silently shipping credentials and queries on the wire.
 	normalized := strings.ToLower(sslMode)
 	if normalized == "" || normalized == "disable" {
-		return fmt.Errorf("sqldb: %s_DB_SSL_MODE must be set to require/verify-ca/verify-full", envPrefix)
+		return redact.Safef("sqldb: %s_DB_SSL_MODE must be set to require/verify-ca/verify-full", envPrefix)
 	}
 	return config.RejectWeakCredential(envPrefix+"_DB_PASSWORD", f.Database.Password)
 }
@@ -303,7 +302,7 @@ func validateDatabaseHost(host string) error {
 			c == '-', c == '.', c == '_':
 			// allowed RFC 1123 hostname character
 		default:
-			return fmt.Errorf("sqldb: DB_HOST contains invalid character")
+			return redact.Safe("sqldb: DB_HOST contains invalid character")
 		}
 	}
 	return nil
@@ -322,14 +321,14 @@ func validatePostgresSSLMode(mode string) error {
 		// Operators on a closed network can opt back in at the dial
 		// layer via pgx.Config.AllowSSLModeRequire; the preflight
 		// remains strict so the policy is loud at config-load time.
-		return fmt.Errorf("sqldb: DB_SSL_MODE=require admits MITM (no server identity verification); use verify-ca or verify-full, or opt in at dial time via pgx.Config.AllowSSLModeRequire on a closed network")
+		return redact.Safe("sqldb: DB_SSL_MODE=require admits MITM (no server identity verification); use verify-ca or verify-full, or opt in at dial time via pgx.Config.AllowSSLModeRequire on a closed network")
 	case "disable":
 		// Reported separately by the caller with full context.
 		return nil
 	case "allow", "prefer":
 		// Both modes silently degrade to plaintext on TLS handshake error.
-		return fmt.Errorf("sqldb: DB_SSL_MODE admits a plaintext fallback on TLS handshake error; use verify-ca or verify-full")
+		return redact.Safe("sqldb: DB_SSL_MODE admits a plaintext fallback on TLS handshake error; use verify-ca or verify-full")
 	default:
-		return fmt.Errorf("sqldb: DB_SSL_MODE must be verify-ca or verify-full")
+		return redact.Safe("sqldb: DB_SSL_MODE must be verify-ca or verify-full")
 	}
 }

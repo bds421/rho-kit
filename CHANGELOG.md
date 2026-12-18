@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### infra
+
+- **fix: a refused database, Redis or storage setting is named in the
+  startup log.** The configuration errors of `infra/sqldb`,
+  `infra/redis` and the storage backends (`s3backend`, `azurebackend`,
+  `gcsbackend`, `localbackend`, `sftpbackend`) are built with
+  `redact.Safe`/`Safef`, so `app.Main` logs them as `error_message` (for
+  example `STORAGE_S3_BUCKET is required`) instead of only
+  `<redacted error: *errors.errorString>`. Their texts are unchanged and
+  name variables, never values.
+
 ## v2.97.0 — 2026-12-15
 
 ### auth/oauth2

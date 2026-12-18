@@ -1,11 +1,11 @@
 package azurebackend
 
 import (
-	"fmt"
 	"log/slog"
 	"regexp"
 
 	"github.com/bds421/rho-kit/core/v2/config"
+	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/infra/v2/storage"
 )
 
@@ -75,7 +75,7 @@ func (c Config) Validate(environment string) error {
 		return err
 	}
 	if c.AccountKey == "" {
-		return fmt.Errorf("AZURE_ACCOUNT_KEY is required")
+		return redact.Safe("AZURE_ACCOUNT_KEY is required")
 	}
 	if err := config.RejectWeakCredential("AZURE_ACCOUNT_KEY", c.AccountKey); err != nil {
 		return err
@@ -94,13 +94,13 @@ var azureAccountNameRE = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
 
 func (c Config) validateCommon(environment string) error {
 	if c.AccountName == "" {
-		return fmt.Errorf("STORAGE_AZURE_ACCOUNT_NAME is required")
+		return redact.Safe("STORAGE_AZURE_ACCOUNT_NAME is required")
 	}
 	if !azureAccountNameRE.MatchString(c.AccountName) {
-		return fmt.Errorf("STORAGE_AZURE_ACCOUNT_NAME must be 3-24 lowercase alphanumeric characters")
+		return redact.Safe("STORAGE_AZURE_ACCOUNT_NAME must be 3-24 lowercase alphanumeric characters")
 	}
 	if c.ContainerName == "" {
-		return fmt.Errorf("STORAGE_AZURE_CONTAINER_NAME is required")
+		return redact.Safe("STORAGE_AZURE_CONTAINER_NAME is required")
 	}
 	if c.AllowInsecureEndpoint {
 		if err := storage.ValidateEndpointURLAllowingInsecure("STORAGE_AZURE_ENDPOINT", c.Endpoint); err != nil {

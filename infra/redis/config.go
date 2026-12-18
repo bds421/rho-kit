@@ -3,7 +3,6 @@ package redis
 import (
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
@@ -12,6 +11,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/bds421/rho-kit/core/v2/config"
+	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/core/v2/tlsclone"
 )
 
@@ -84,7 +84,7 @@ func (c Config) RedisURL() string {
 func (c Config) Options() (*goredis.Options, error) {
 	resolved := c.RedisURL()
 	if resolved == "" {
-		return nil, fmt.Errorf("redis: neither URL nor Host is configured")
+		return nil, redact.Safe("redis: neither URL nor Host is configured")
 	}
 	if err := ValidateRedisURL("REDIS_URL", resolved); err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func (c Config) Options() (*goredis.Options, error) {
 	}
 	opts, err := goredis.ParseURL(resolved)
 	if err != nil {
-		return nil, fmt.Errorf("redis: URL is invalid")
+		return nil, redact.Safe("redis: URL is invalid")
 	}
 	if opts.TLSConfig != nil {
 		opts.TLSConfig, err = cloneTLSConfigWithFloor(opts.TLSConfig)
@@ -117,7 +117,7 @@ func (c Config) checkFR077(resolved string) error {
 		return nil // ValidateRedisURL already surfaces this
 	}
 	if u.Scheme == "redis" {
-		return fmt.Errorf("REDIS_URL uses plaintext scheme \"redis://\"; set REDIS_ALLOW_PLAINTEXT=true to permit (FR-077)")
+		return redact.Safe("REDIS_URL uses plaintext scheme \"redis://\"; set REDIS_ALLOW_PLAINTEXT=true to permit (FR-077)")
 	}
 	// When URL is set, RedisURL() returns it verbatim and Options() builds
 	// the dialer solely from ParseURL(URL) — the Config.Password field is
@@ -127,7 +127,7 @@ func (c Config) checkFR077(resolved string) error {
 	// RedisURL() embeds c.Password into the assembled URL, so the parsed
 	// userinfo already reflects it.
 	if !redisURLHasCredentials(u) {
-		return fmt.Errorf("REDIS_URL has no credentials and REDIS_PASSWORD is empty; set REDIS_ALLOW_PLAINTEXT=true to permit anonymous Redis (FR-077)")
+		return redact.Safe("REDIS_URL has no credentials and REDIS_PASSWORD is empty; set REDIS_ALLOW_PLAINTEXT=true to permit anonymous Redis (FR-077)")
 	}
 	return nil
 }
@@ -136,9 +136,9 @@ func cloneTLSConfigWithFloor(cfg *tls.Config) (*tls.Config, error) {
 	cloned, err := tlsclone.ConfigWithFloor(cfg, minimumTLSVersion, tlsclone.WithAllowPeerVerifier())
 	if err != nil {
 		if errors.Is(err, tlsclone.ErrInsecureSkipVerifyNotPermitted) {
-			return nil, fmt.Errorf("redis: TLS InsecureSkipVerify=true is not permitted")
+			return nil, redact.Safe("redis: TLS InsecureSkipVerify=true is not permitted")
 		}
-		return nil, fmt.Errorf("redis: TLS MaxVersion must allow TLS 1.2 or newer")
+		return nil, redact.Safe("redis: TLS MaxVersion must allow TLS 1.2 or newer")
 	}
 	return cloned, nil
 }
@@ -252,7 +252,7 @@ func (f Fields) ValidateRedis(environment string) error {
 	// Config.Options() accepts, so the two paths would disagree. Skip the
 	// password requirement when the opt-out is set so both paths stay in sync.
 	if !f.Redis.AllowPlaintext && f.Redis.Password == "" && f.Redis.URL == "" {
-		return fmt.Errorf("REDIS_PASSWORD is required (or pass it via REDIS_URL)")
+		return redact.Safe("REDIS_PASSWORD is required (or pass it via REDIS_URL)")
 	}
 	return nil
 }
@@ -273,20 +273,20 @@ func redisURLHasCredentials(u *url.URL) bool {
 // redis or rediss scheme. name is used in error messages (e.g. "REDIS_URL").
 func ValidateRedisURL(name, rawURL string) error {
 	if rawURL == "" {
-		return fmt.Errorf("%s is required", name)
+		return redact.Safef("%s is required", name)
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("%s is invalid", name)
+		return redact.Safef("%s is invalid", name)
 	}
 	if u.Scheme != "redis" && u.Scheme != "rediss" {
-		return fmt.Errorf("%s scheme must be redis or rediss", name)
+		return redact.Safef("%s scheme must be redis or rediss", name)
 	}
 	if err := config.ValidateURLHost(name, u); err != nil {
 		return err
 	}
 	if _, ok := u.Query()["skip_verify"]; ok {
-		return fmt.Errorf("%s must not set skip_verify; Redis TLS verification cannot be disabled", name)
+		return redact.Safef("%s must not set skip_verify; Redis TLS verification cannot be disabled", name)
 	}
 	return nil
 }

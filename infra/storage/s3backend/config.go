@@ -1,12 +1,12 @@
 package s3backend
 
 import (
-	"fmt"
 	"log/slog"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/bds421/rho-kit/core/v2/config"
+	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/infra/v2/storage"
 )
 
@@ -144,10 +144,10 @@ func loadSSE() string {
 // are not weak in non-development environments.
 func (c Config) Validate(environment string) error {
 	if c.Region == "" {
-		return fmt.Errorf("STORAGE_S3_REGION is required")
+		return redact.Safe("STORAGE_S3_REGION is required")
 	}
 	if c.Bucket == "" {
-		return fmt.Errorf("STORAGE_S3_BUCKET is required")
+		return redact.Safe("STORAGE_S3_BUCKET is required")
 	}
 	if err := c.validateCredentialSource(); err != nil {
 		return err
@@ -182,19 +182,19 @@ func (c Config) validateCredentialSource() error {
 	hasStatic := c.AccessKeyID != "" || c.SecretAccessKey != ""
 	switch {
 	case c.CredentialProvider != nil && c.UseDefaultCredentials:
-		return fmt.Errorf("S3 CredentialProvider and UseDefaultCredentials are mutually exclusive")
+		return redact.Safe("S3 CredentialProvider and UseDefaultCredentials are mutually exclusive")
 	case c.CredentialProvider != nil && hasStatic:
-		return fmt.Errorf("S3 CredentialProvider is mutually exclusive with static access keys")
+		return redact.Safe("S3 CredentialProvider is mutually exclusive with static access keys")
 	case c.UseDefaultCredentials && hasStatic:
-		return fmt.Errorf("S3 UseDefaultCredentials is mutually exclusive with static access keys")
+		return redact.Safe("S3 UseDefaultCredentials is mutually exclusive with static access keys")
 	case c.CredentialProvider != nil || c.UseDefaultCredentials:
 		return nil
 	}
 	if c.AccessKeyID == "" {
-		return fmt.Errorf("S3_ACCESS_KEY_ID is required")
+		return redact.Safe("S3_ACCESS_KEY_ID is required")
 	}
 	if c.SecretAccessKey == "" {
-		return fmt.Errorf("S3_SECRET_ACCESS_KEY is required")
+		return redact.Safe("S3_SECRET_ACCESS_KEY is required")
 	}
 	return nil
 }
