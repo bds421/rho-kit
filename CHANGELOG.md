@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.97.1 — 2026-12-18
 
 ### infra
 
