@@ -13,7 +13,7 @@ go 1.27.5
 
 require (
 	github.com/bds421/rho-kit/core/v2 v2.97.1
-	github.com/open-feature/go-sdk v1.20.0
+	github.com/open-feature/go-sdk v1.20.1
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -21,4 +21,5 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	go.uber.org/mock v0.6.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
