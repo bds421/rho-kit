@@ -162,7 +162,7 @@ func New(cfg Config, opts ...Option) (*Backend, error) {
 // Returns an error if cfg.Bucket is empty (matching sibling backends).
 func NewContext(ctx context.Context, cfg Config, opts ...Option) (*Backend, error) {
 	if cfg.Bucket == "" {
-		return nil, fmt.Errorf("s3backend: Config.Bucket is required")
+		return nil, redact.Safe("s3backend: Config.Bucket is required")
 	}
 	if err := cfg.Validate(""); err != nil {
 		return nil, err

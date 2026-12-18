@@ -270,7 +270,9 @@ func redisURLHasCredentials(u *url.URL) bool {
 }
 
 // ValidateRedisURL checks that rawURL is a non-empty, parseable URL with a
-// redis or rediss scheme. name is used in error messages (e.g. "REDIS_URL").
+// redis or rediss scheme. Its errors are safe to log
+// ([redact.SafeMessages]) and carry name, so name must be a setting's name
+// (e.g. "REDIS_URL"), never a value; rawURL never appears in them.
 func ValidateRedisURL(name, rawURL string) error {
 	if rawURL == "" {
 		return redact.Safef("%s is required", name)

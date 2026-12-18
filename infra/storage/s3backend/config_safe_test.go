@@ -14,9 +14,13 @@ func TestConfigErrorsAreSafeToLog(t *testing.T) {
 		"no bucket":      Config{Region: "eu-central-1"}.Validate(""),
 		"unknown SSE":    validateSSEConfig(Config{SSE: "rot13"}),
 		"KMS without id": validateSSEConfig(Config{SSE: "aws:kms"}),
+		"bad template":   errOf(renderURLTemplate("https://{bucket}.example.com/{nope}", "b", "r")),
+		"no bucket set":  errOf(NewContext(t.Context(), Config{})),
 	} {
 		if err == nil || redact.SafeMessages(err) != err.Error() {
 			t.Errorf("%s: %v is not safe to log as a whole (safe: %q)", name, err, redact.SafeMessages(err))
 		}
 	}
 }
+
+func errOf[T any](_ T, err error) error { return err }

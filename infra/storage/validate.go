@@ -44,7 +44,10 @@ type Validator func(ctx context.Context, r io.Reader, meta *ObjectMeta) (io.Read
 // ValidateEndpointURL checks an optional storage service endpoint override
 // and rejects plain http. Empty endpoints are valid and mean "use the
 // provider default". Non-empty endpoints must be absolute https URLs with
-// a host and no embedded credentials, query, or fragment.
+// a host and no embedded credentials, query, or fragment. Its errors are
+// safe to log ([redact.SafeMessages]): they carry name, so it must be a
+// setting's name (such as "STORAGE_S3_ENDPOINT"), never a value, and never
+// rawURL.
 //
 // Use [ValidateEndpointURLAllowingInsecure] for development setups that
 // genuinely need http (loopback test fixtures); the split is intentional
@@ -67,19 +70,19 @@ func validateEndpointURL(name, rawURL string, allowInsecure bool) error {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("%s is invalid", name)
+		return redact.Safef("%s is invalid", name)
 	}
 	if !u.IsAbs() {
-		return fmt.Errorf("%s must be an absolute URL with a host", name)
+		return redact.Safef("%s must be an absolute URL with a host", name)
 	}
 	if err := config.ValidateURLHost(name, u); err != nil {
 		return err
 	}
 	if u.User != nil {
-		return fmt.Errorf("%s must not contain credentials", name)
+		return redact.Safef("%s must not contain credentials", name)
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%s must not contain query or fragment components", name)
+		return redact.Safef("%s must not contain query or fragment components", name)
 	}
 	switch u.Scheme {
 	case "https":
@@ -88,9 +91,9 @@ func validateEndpointURL(name, rawURL string, allowInsecure bool) error {
 		if allowInsecure {
 			return nil
 		}
-		return fmt.Errorf("%s must use https unless the insecure endpoint opt-in is enabled", name)
+		return redact.Safef("%s must use https unless the insecure endpoint opt-in is enabled", name)
 	default:
-		return fmt.Errorf("%s scheme must be https, or http with the insecure endpoint opt-in", name)
+		return redact.Safef("%s scheme must be https, or http with the insecure endpoint opt-in", name)
 	}
 }
 

@@ -129,7 +129,9 @@ func ParseDSN(rawURL string) (Config, error) {
 	query := u.Query()
 	for key, values := range query {
 		if len(values) > 1 {
-			return Config{}, redact.Safef("sqldb: DATABASE_URL query parameter %q must not be repeated", key)
+			// The DSN is a secret, and a mis-pasted one puts anything
+			// into a parameter's name: the message names none.
+			return Config{}, redact.Safe("sqldb: DATABASE_URL repeats a query parameter")
 		}
 		if len(values) == 1 && values[0] != "" {
 			opts[key] = values[0]
