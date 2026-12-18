@@ -1,9 +1,8 @@
 package localbackend
 
 import (
-	"fmt"
-
 	"github.com/bds421/rho-kit/core/v2/config"
+	"github.com/bds421/rho-kit/core/v2/redact"
 )
 
 // Config holds configuration for the local filesystem backend.
@@ -19,7 +18,7 @@ type Config struct {
 func LoadLocalConfig() (Config, error) {
 	root := config.Get("STORAGE_LOCAL_ROOT", "")
 	if root == "" {
-		return Config{}, fmt.Errorf("STORAGE_LOCAL_ROOT is required")
+		return Config{}, redact.Safe("STORAGE_LOCAL_ROOT is required")
 	}
 	return Config{RootDir: root}, nil
 }

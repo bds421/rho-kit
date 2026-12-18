@@ -2,12 +2,12 @@ package sftpbackend
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"path"
 	"time"
 
 	"github.com/bds421/rho-kit/core/v2/config"
+	"github.com/bds421/rho-kit/core/v2/redact"
 )
 
 // Config holds SFTP connection settings.
@@ -86,19 +86,19 @@ func LoadConfig(envPrefix, environment string) (Config, error) {
 // Validate checks that required SFTP fields are present.
 func (c Config) Validate(environment string) error {
 	if c.Host == "" {
-		return fmt.Errorf("STORAGE_SFTP_HOST is required")
+		return redact.Safe("STORAGE_SFTP_HOST is required")
 	}
 	if err := config.ValidatePort("sftp", c.Port); err != nil {
 		return err
 	}
 	if c.User == "" {
-		return fmt.Errorf("STORAGE_SFTP_USER is required")
+		return redact.Safe("STORAGE_SFTP_USER is required")
 	}
 	if c.Password == "" && c.KeyFile == "" && c.PasswordProvider == nil {
-		return fmt.Errorf("SFTP_PASSWORD, PasswordProvider, or STORAGE_SFTP_KEY_FILE is required")
+		return redact.Safe("SFTP_PASSWORD, PasswordProvider, or STORAGE_SFTP_KEY_FILE is required")
 	}
 	if c.PasswordProviderTimeout < 0 {
-		return fmt.Errorf("SFTP PasswordProviderTimeout must be >= 0")
+		return redact.Safe("SFTP PasswordProviderTimeout must be >= 0")
 	}
 	authMethods := 0
 	if c.Password != "" {
@@ -111,7 +111,7 @@ func (c Config) Validate(environment string) error {
 		authMethods++
 	}
 	if authMethods > 1 {
-		return fmt.Errorf("SFTP password, PasswordProvider, and STORAGE_SFTP_KEY_FILE are mutually exclusive")
+		return redact.Safe("SFTP password, PasswordProvider, and STORAGE_SFTP_KEY_FILE are mutually exclusive")
 	}
 	if c.Password != "" {
 		if err := config.RejectWeakCredential("SFTP_PASSWORD", c.Password); err != nil {
@@ -119,16 +119,16 @@ func (c Config) Validate(environment string) error {
 		}
 	}
 	if c.RootPath == "" {
-		return fmt.Errorf("STORAGE_SFTP_ROOT_PATH must not be empty")
+		return redact.Safe("STORAGE_SFTP_ROOT_PATH must not be empty")
 	}
 	if !path.IsAbs(c.RootPath) {
-		return fmt.Errorf("STORAGE_SFTP_ROOT_PATH must be absolute")
+		return redact.Safe("STORAGE_SFTP_ROOT_PATH must be absolute")
 	}
 	if cleaned := path.Clean(c.RootPath); cleaned != c.RootPath {
-		return fmt.Errorf("STORAGE_SFTP_ROOT_PATH must be clean")
+		return redact.Safe("STORAGE_SFTP_ROOT_PATH must be clean")
 	}
 	if c.KnownHostsFile == "" {
-		return fmt.Errorf("STORAGE_SFTP_KNOWN_HOSTS_FILE is required")
+		return redact.Safe("STORAGE_SFTP_KNOWN_HOSTS_FILE is required")
 	}
 	_ = environment // accepted for API compatibility; no longer consulted
 	return nil

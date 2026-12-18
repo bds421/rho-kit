@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/bds421/rho-kit/core/v2/redact"
 	"github.com/bds421/rho-kit/infra/v2/storage"
 )
 
@@ -77,7 +78,7 @@ func renderURLTemplate(tpl, bucket, region string) (string, error) {
 	base := strings.NewReplacer("{bucket}", bucket, "{region}", region).Replace(tpl)
 	base = strings.TrimRight(base, "/")
 	if strings.ContainsAny(base, "{}") {
-		return "", fmt.Errorf("s3backend: STORAGE_S3_URL_TEMPLATE contains unknown placeholder")
+		return "", redact.Safe("s3backend: STORAGE_S3_URL_TEMPLATE contains unknown placeholder")
 	}
 	if err := storage.ValidateEndpointURL("STORAGE_S3_URL_TEMPLATE", base); err != nil {
 		return "", err

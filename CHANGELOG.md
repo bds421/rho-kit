@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### infra
+
+- **fix: a refused database, Redis or storage setting is named in the
+  startup log.** The configuration errors of `infra/sqldb`,
+  `infra/redis` and the storage backends (`s3backend`, `azurebackend`,
+  `gcsbackend`, `localbackend`, `sftpbackend`), the endpoint checks of
+  `infra/storage` (`ValidateEndpointURL`, `ValidateEndpointURLAllowingInsecure`)
+  and `s3backend`'s URL template and `Config.Bucket` checks are built with
+  `redact.Safe`/`Safef`, so `app.Main` logs them as `error_message` (for
+  example `STORAGE_S3_BUCKET is required`) instead of only
+  `<redacted error: *errors.errorString>`. They name variables, never
+  values: the `name` passed to `ValidateEndpointURL` and
+  `redis.ValidateRedisURL` must be a setting's name. A repeated query
+  parameter of `DATABASE_URL` is named only when it is one of libpq's
+  parameters (such as `sslmode`); any other name stays out of the error
+  (`sqldb: DATABASE_URL repeats a query parameter`), as the DSN is a
+  secret.
+
 ## v2.97.0 — 2026-12-15
 
 ### auth/oauth2

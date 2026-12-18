@@ -162,7 +162,7 @@ func New(cfg Config, opts ...Option) (*Backend, error) {
 // Returns an error if cfg.Bucket is empty (matching sibling backends).
 func NewContext(ctx context.Context, cfg Config, opts ...Option) (*Backend, error) {
 	if cfg.Bucket == "" {
-		return nil, fmt.Errorf("s3backend: Config.Bucket is required")
+		return nil, redact.Safe("s3backend: Config.Bucket is required")
 	}
 	if err := cfg.Validate(""); err != nil {
 		return nil, err
@@ -577,13 +577,13 @@ func validateSSEConfig(cfg Config) error {
 	case "", "AES256":
 	case "aws:kms":
 		if cfg.SSEKMSKeyID == "" {
-			return fmt.Errorf("STORAGE_S3_SSE_KMS_KEY_ID is required when STORAGE_S3_SSE=aws:kms")
+			return redact.Safe("STORAGE_S3_SSE_KMS_KEY_ID is required when STORAGE_S3_SSE=aws:kms")
 		}
 	default:
-		return fmt.Errorf("STORAGE_S3_SSE must be one of none, AES256, or aws:kms")
+		return redact.Safe("STORAGE_S3_SSE must be one of none, AES256, or aws:kms")
 	}
 	if cfg.SSEKMSKeyID != "" && cfg.SSE != "aws:kms" {
-		return fmt.Errorf("STORAGE_S3_SSE_KMS_KEY_ID requires STORAGE_S3_SSE=aws:kms")
+		return redact.Safe("STORAGE_S3_SSE_KMS_KEY_ID requires STORAGE_S3_SSE=aws:kms")
 	}
 	return nil
 }
@@ -603,7 +603,7 @@ func sseFields(cfg Config) (types.ServerSideEncryption, *string, error) {
 		return types.ServerSideEncryptionAwsKms, aws.String(cfg.SSEKMSKeyID), nil
 	default:
 		// validateSSEConfig already rejects unknown values; defensive.
-		return "", nil, fmt.Errorf("STORAGE_S3_SSE must be one of none, AES256, or aws:kms")
+		return "", nil, redact.Safe("STORAGE_S3_SSE must be one of none, AES256, or aws:kms")
 	}
 }
 
