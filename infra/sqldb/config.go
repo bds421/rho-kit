@@ -84,6 +84,18 @@ func (c Config) LogValue() slog.Value {
 	)
 }
 
+// libpqParameters are libpq's connection parameters that a DSN's query
+// may carry: the only names a refusal of DATABASE_URL may repeat in its
+// safe message (ParseDSN).
+var libpqParameters = map[string]bool{
+	"application_name": true, "channel_binding": true, "client_encoding": true, "connect_timeout": true,
+	"fallback_application_name": true, "gssencmode": true, "keepalives": true, "keepalives_count": true,
+	"keepalives_idle": true, "keepalives_interval": true, "load_balance_hosts": true, "options": true,
+	"passfile": true, "require_auth": true, "sslcert": true, "sslcompression": true, "sslcrl": true,
+	"sslkey": true, "sslmode": true, "sslnegotiation": true, "sslpassword": true, "sslrootcert": true,
+	"sslsni": true, "statement_timeout": true, "target_session_attrs": true, "tcp_user_timeout": true,
+}
+
 // ParseDSN parses a PostgreSQL connection URI into a [Config].
 // Accepted schemes: "postgres", "postgresql".
 // Format: postgres://user:password@host:port/dbname?sslmode=verify-full
@@ -125,20 +137,9 @@ func ParseDSN(rawURL string) (Config, error) {
 		password, _ = u.User.Password()
 	}
 
-	opts := make(map[string]string)
-	query := u.Query()
-	for key, values := range query {
-		if len(values) > 1 {
-			// The DSN is a secret, and a mis-pasted one puts anything
-			// into a parameter's name: the message names none.
-			return Config{}, redact.Safe("sqldb: DATABASE_URL repeats a query parameter")
-		}
-		if len(values) == 1 && values[0] != "" {
-			opts[key] = values[0]
-		}
-	}
-	if len(opts) == 0 {
-		opts = nil
+	opts, err := dsnOptions(u.Query())
+	if err != nil {
+		return Config{}, err
 	}
 
 	return Config{
@@ -149,6 +150,30 @@ func ParseDSN(rawURL string) (Config, error) {
 		Name:     dbName,
 		Options:  opts,
 	}, nil
+}
+
+// dsnOptions are a DSN's non-empty query parameters, nil for none; a
+// repeated parameter is refused.
+func dsnOptions(query url.Values) (map[string]string, error) {
+	opts := make(map[string]string)
+	for key, values := range query {
+		if len(values) > 1 {
+			// The DSN is a secret, and a mis-pasted one puts anything
+			// into a parameter's name: the message names only libpq's
+			// own parameters.
+			if libpqParameters[key] {
+				return nil, redact.Safef("sqldb: DATABASE_URL query parameter %q must not be repeated", key)
+			}
+			return nil, redact.Safe("sqldb: DATABASE_URL repeats a query parameter")
+		}
+		if len(values) == 1 && values[0] != "" {
+			opts[key] = values[0]
+		}
+	}
+	if len(opts) == 0 {
+		opts = nil
+	}
+	return opts, nil
 }
 
 // PoolConfig holds connection pool tuning parameters.

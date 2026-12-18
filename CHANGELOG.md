@@ -15,7 +15,8 @@
   `<redacted error: *errors.errorString>`. They name variables, never
   values: the `name` passed to `ValidateEndpointURL` and
   `redis.ValidateRedisURL` must be a setting's name. A repeated query
-  parameter of `DATABASE_URL` is no longer named in the error
+  parameter of `DATABASE_URL` is named only when it is one of libpq's
+  parameters (such as `sslmode`); any other name stays out of the error
   (`sqldb: DATABASE_URL repeats a query parameter`), as the DSN is a
   secret.
 
