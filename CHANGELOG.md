@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.97.2 — 2026-12-22
+
+### data/apikey/postgres
+
+- **fix: revoking a rotated key takes effect at once.** `Store.Revoke` left
+  a key alone that already had a revocation time, including the future one
+  `Manager.Rotate` sets, so the old key kept working until its overlap
+  ended. An earlier time now replaces a later one, as in
+  `apikey.MemoryRepository`.
+
 ## v2.97.1 — 2026-12-18
 
 ### infra

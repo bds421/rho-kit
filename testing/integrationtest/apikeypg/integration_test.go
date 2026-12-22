@@ -114,6 +114,30 @@ func TestPostgres_Live_RevokeIsIdempotentAndReflected(t *testing.T) {
 	assert.ErrorIs(t, got.Verify(secret, now), apikey.ErrRevoked)
 }
 
+// A rotated key works until its overlap ends, unless it is revoked: then it
+// stops at once.
+func TestPostgres_Live_RevokeStopsARotatedKeyInsideItsOverlap(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
+	store := postgresstore.New(openAndMigrate(t, startPostgres(t)))
+	key, token, err := apikey.Generate(apikey.GenerateOptions{Owner: "o", Now: now})
+	require.NoError(t, err)
+	require.NoError(t, store.Insert(ctx, key))
+	_, secret, err := apikey.Parse(token.RevealString(), apikey.DefaultPrefix)
+	require.NoError(t, err)
+
+	require.NoError(t, store.Revoke(ctx, key.ID, now.Add(24*time.Hour)))
+	got, err := store.FindByID(ctx, key.ID)
+	require.NoError(t, err)
+	require.NoError(t, got.Verify(secret, now), "the overlap has not ended")
+
+	require.NoError(t, store.Revoke(ctx, key.ID, now))
+	got, err = store.FindByID(ctx, key.ID)
+	require.NoError(t, err)
+	assert.Equal(t, now, got.RevokedAt)
+	assert.ErrorIs(t, got.Verify(secret, now), apikey.ErrRevoked)
+}
+
 func TestPostgres_Live_RevokeMissingIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	store := postgresstore.New(openAndMigrate(t, startPostgres(t)))

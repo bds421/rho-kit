@@ -109,12 +109,12 @@ WHERE id = $1`
 	return key, nil
 }
 
-// Revoke implements [apikey.Repository]. It is idempotent: an already-revoked
-// key keeps its original revocation time. Returns NotFound when absent.
+// Revoke implements [apikey.Repository]. It sets a first revocation time or
+// moves an existing one earlier, which stops a rotated key inside its overlap;
+// it never moves one later. Returns NotFound when absent.
 //
 // A zero at is mapped to NULL (via [nullTime]) rather than the 0001-01-01
-// sentinel, so the key reads back active — matching
-// [apikey.MemoryRepository], which leaves RevokedAt zero for a zero at.
+// sentinel: an unrevoked key stays active, a revoked one stays as it is.
 func (s *Store) Revoke(ctx context.Context, id string, at time.Time) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -127,7 +127,7 @@ func (s *Store) Revoke(ctx context.Context, id string, at time.Time) error {
 WITH upd AS (
   UPDATE api_keys
   SET revoked_at = $2
-  WHERE id = $1 AND revoked_at IS NULL
+  WHERE id = $1 AND (revoked_at IS NULL OR revoked_at > $2)
   RETURNING 1
 )
 SELECT
@@ -138,7 +138,7 @@ SELECT
 		return redact.WrapError("apikey/postgres: revoke", err)
 	}
 	if updated || present {
-		// updated: newly revoked; present && !updated: already revoked (idempotent).
+		// updated: newly revoked; present && !updated: revoked at that time or before (idempotent).
 		return nil
 	}
 	return apperror.NewNotFound("api key", id)
